@@ -1,0 +1,6 @@
+{
+  "name": "ExamFlow",
+  "description": "AI-powered interactive online exam and IELTS assessment platform turning uploaded documents and audio into auto-graded tests.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
