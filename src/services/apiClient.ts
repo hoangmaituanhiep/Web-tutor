@@ -11,6 +11,20 @@ export function getSessionToken(): string | null {
   return inMemoryJwtToken;
 }
 
+async function parseJsonResponse<T>(resp: Response): Promise<T> {
+  const text = await resp.text();
+  if (!text) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(
+      `API error (${resp.status}): ${text.slice(0, 120).trim() || 'Invalid server response.'}`
+    );
+  }
+}
+
 export async function apiFetch(
   input: string,
   init: RequestInit = {}
@@ -41,7 +55,7 @@ export async function restoreJwtSession(): Promise<SessionRestoreResponse> {
     if (!resp.ok) {
       return { authenticated: false, user: null };
     }
-    const data = (await resp.json()) as SessionRestoreResponse;
+    const data = await parseJsonResponse<SessionRestoreResponse>(resp);
     if (data.authenticated && data.token) {
       setSessionToken(data.token);
     } else if (!data.authenticated) {
@@ -68,13 +82,13 @@ export async function issueFirebaseJwtSession(params: {
       databaseId: params.databaseId || '(default)',
     }),
   });
-  const data = (await resp.json()) as {
+  const data = await parseJsonResponse<{
     authenticated?: boolean;
     token?: string;
     user?: UserProfile;
     error?: string;
     pendingVerification?: boolean;
-  };
+  }>(resp);
   if (!resp.ok || !data.authenticated || !data.user) {
     const err = new Error(data.error || 'Failed to establish JWT session.');
     (err as Error & { pendingVerification?: boolean }).pendingVerification =
@@ -106,13 +120,13 @@ export async function issueDemoJwtSession(params: {
       isSignUp: Boolean(params.isSignUp),
     }),
   });
-  const data = (await resp.json()) as {
+  const data = await parseJsonResponse<{
     authenticated?: boolean;
     token?: string;
     user?: UserProfile;
     error?: string;
     pendingVerification?: boolean;
-  };
+  }>(resp);
   if (!resp.ok || !data.authenticated || !data.user) {
     const err = new Error(data.error || 'Failed to establish JWT session.');
     (err as Error & { pendingVerification?: boolean }).pendingVerification =
