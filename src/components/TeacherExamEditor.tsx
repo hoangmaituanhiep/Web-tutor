@@ -8,9 +8,11 @@ import {
   Plus,
   Save,
   Share2,
+  Shield,
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { apiFetch } from '../services/apiClient';
 import {
   fileToBase64,
   getMediaBlobFromIndexedDb,
@@ -38,15 +40,15 @@ interface TeacherExamEditorProps {
 }
 
 const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
-  mcq: 'Multiple Choice (MCQ)',
-  cloze_mcq: 'Cloze Test (Inline MCQ)',
-  tfng: 'True / False / Not Given',
-  ynng: 'Yes / No / Not Given',
-  matching_headings: 'Matching Headings',
-  gap_fill: 'Gap-Fill / Short Answer',
-  form_table: 'Form / Note / Table Completion',
-  map_labeling: 'Map / Diagram Labeling',
-  sentence_rewrite: 'Sentence Rewriting',
+  mcq: 'MCQ',
+  cloze_mcq: 'Cloze MCQ',
+  tfng: 'TFNG',
+  ynng: 'YNNG',
+  matching_headings: 'Matching',
+  gap_fill: 'Gap-Fill',
+  form_table: 'Form / Table',
+  map_labeling: 'Map Label',
+  sentence_rewrite: 'Rewrite',
 };
 
 export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
@@ -55,8 +57,16 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
   onSaveTest,
   onBackToDashboard,
 }) => {
-  const [draft, setDraft] = useState<ExamTest>(initialDraft);
+  const [draft, setDraft] = useState<ExamTest>({
+    ...initialDraft,
+    screenMonitor: initialDraft.screenMonitor || {
+      enabled: false,
+      requireFullscreen: false,
+      maxViolations: 3,
+    },
+  });
   const [saving, setSaving] = useState(false);
+  const [aiCleanupLoading, setAiCleanupLoading] = useState(false);
   const [publishedUrl, setPublishedUrl] = useState<string | null>(
     initialDraft.published
       ? `${window.location.origin}/?testId=${initialDraft.id}`
@@ -77,6 +87,39 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
     setDraft((prev) => ({ ...prev, ...patch }));
   };
 
+  const handleFallbackParseWithAi = async () => {
+    if (!draft.rawSourceText?.trim()) return;
+    setError(null);
+    setAiCleanupLoading(true);
+    try {
+      const resp = await apiFetch('/api/ai/parse-exam', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          textContent: draft.rawSourceText,
+          fileName: 'markdown-cleanup.md',
+          category: draft.category,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'AI parse failed.');
+      }
+      const parsedSections: ExamSection[] = Array.isArray(data.sections)
+        ? data.sections
+        : [];
+      updateDraft({
+        sections: parsedSections,
+        hasAnswerKey: Boolean(data.hasAnswerKey),
+        parsedLocallyZeroQuota: false,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI parse failed.');
+    } finally {
+      setAiCleanupLoading(false);
+    }
+  };
+
   const updateSection = (secId: string, patch: Partial<ExamSection>) => {
     setDraft((prev) => ({
       ...prev,
@@ -91,7 +134,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
     const newSec: ExamSection = {
       id: `sec-${Date.now()}-${idx}`,
       title: `Section ${idx}`,
-      instructions: 'Answer all questions in this section.',
+      instructions: 'Answer all items.',
       layoutType: 'focused',
       questions: [],
     };
@@ -118,10 +161,10 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
       type: qType,
       prompt:
         qType === 'sentence_rewrite'
-          ? 'Original: "Enter the original sentence here."'
+          ? 'Original: "..."'
           : qType === 'form_table'
-            ? 'Complete the table below.'
-            : 'Enter question prompt...',
+            ? 'Complete table.'
+            : 'Question prompt',
       points: qType === 'sentence_rewrite' ? 2 : 1,
       answerKey: '',
     };
@@ -133,7 +176,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
     } else if (qType === 'ynng') {
       baseQ.options = ['YES', 'NO', 'NOT GIVEN'];
     } else if (qType === 'matching_headings') {
-      baseQ.options = ['i. Heading one', 'ii. Heading two', 'iii. Heading three'];
+      baseQ.options = ['i. Heading A', 'ii. Heading B', 'iii. Heading C'];
     } else if (qType === 'gap_fill') {
       baseQ.wordLimit = 2;
       baseQ.wordLimitText = 'NO MORE THAN TWO WORDS';
@@ -144,14 +187,14 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
         {
           cells: [
             { text: 'Item', isHeader: true },
-            { text: 'Notes', isHeader: true },
+            { text: 'Details', isHeader: true },
           ],
         },
         {
           cells: [
             { text: 'Detail 1' },
             {
-              text: 'Enter answer: {{blank_1}}',
+              text: '{{blank_1}}',
               blankId: `blank_${Date.now()}`,
               blankNumber: nextNum,
               answerKey: '',
@@ -206,7 +249,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
       }
       updateDraft({ audioTracks: [...draft.audioTracks, ...added] });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload audio.');
+      setError(err instanceof Error ? err.message : 'Audio upload failed.');
     }
   };
 
@@ -229,7 +272,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
       }
       updateDraft({ images: [...draft.images, ...added] });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload image.');
+      setError(err instanceof Error ? err.message : 'Image upload failed.');
     }
   };
 
@@ -246,13 +289,13 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
       }
       if (!blob) {
         const url = await resolveMediaUrl(track.url, track.indexedDbKey);
-        if (!url) throw new Error('Audio source is unavailable.');
+        if (!url) throw new Error('Audio unavailable.');
         const fetched = await fetch(url);
         blob = await fetched.blob();
       }
       const audioBase64 = await fileToBase64(blob);
 
-      const resp = await fetch('/api/ai/audio-helper', {
+      const resp = await apiFetch('/api/ai/audio-helper', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -264,7 +307,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
       });
       const data = await resp.json();
       if (!resp.ok) {
-        throw new Error(data.error || 'Audio helper request failed.');
+        throw new Error(data.error || 'Audio helper failed.');
       }
       if (mode === 'transcribe') {
         setTranscriptOutput(data.transcript || '');
@@ -274,9 +317,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
         );
       }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'AI Audio Helper failed.'
-      );
+      setError(err instanceof Error ? err.message : 'Audio Helper failed.');
     } finally {
       setAudioHelperLoading(null);
     }
@@ -296,7 +337,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
         setPublishedUrl(`${window.location.origin}/?testId=${saved.id}`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save exam.');
+      setError(err instanceof Error ? err.message : 'Save failed.');
     } finally {
       setSaving(false);
     }
@@ -309,24 +350,44 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const inputClass =
+    'px-3 py-2 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]';
+
   return (
     <div className="max-w-[1240px] mx-auto px-6 py-8 space-y-6">
-      {/* Header Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
-        <div>
-          <p className="text-xs font-semibold text-indigo-600">
-            Preview &amp; Edit Gate
-          </p>
-          <h1 className="text-2xl font-bold text-slate-900 mt-0.5">
-            {draft.title || 'Untitled Assessment'}
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#4A5759]/20 pb-4">
+        <div className="flex items-center gap-3">
+          <h1 className="text-2xl font-bold text-[#4A5759]">
+            {draft.title || 'Exam Editor'}
           </h1>
+          {draft.parsedLocallyZeroQuota ? (
+            <span className="px-2.5 py-1 text-xs font-mono font-semibold bg-[#B0C4B1] text-[#4A5759] rounded-md">
+              0 AI Quota
+            </span>
+          ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {draft.rawSourceText ? (
+            <button
+              type="button"
+              disabled={aiCleanupLoading}
+              onClick={handleFallbackParseWithAi}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer"
+            >
+              {aiCleanupLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              Parse with AI
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onBackToDashboard}
-            className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-lg cursor-pointer"
+            className="px-3.5 py-2 text-xs font-semibold text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/50 border border-[#DEDBD2] rounded-lg cursor-pointer"
           >
             Dashboard
           </button>
@@ -334,7 +395,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
             type="button"
             disabled={saving}
             onClick={() => handleSave(false)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:border-slate-300 rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             Save Draft
@@ -343,37 +404,35 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
             type="button"
             disabled={saving}
             onClick={() => handleSave(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-lg cursor-pointer"
           >
             {saving ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Share2 className="w-3.5 h-3.5" />
             )}
-            Publish &amp; Generate Link
+            Publish
           </button>
         </div>
       </div>
 
       {publishedUrl ? (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-0.5 min-w-0">
-            <div className="text-xs font-semibold text-emerald-900">
-              Exam Published &amp; Shareable Link Ready
-            </div>
-            <div className="text-xs font-mono text-emerald-800 truncate">
+        <div className="bg-[#F7E1D7] border border-[#B0C4B1] rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-[#4A5759]">Share Link</div>
+            <div className="text-xs font-mono text-[#4A5759]/85 truncate">
               {publishedUrl}
             </div>
           </div>
           <button
             type="button"
             onClick={copyShareUrl}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 hover:bg-emerald-100 rounded-lg shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-lg shrink-0 cursor-pointer"
           >
             {copied ? (
               <>
                 <Check className="w-3.5 h-3.5" />
-                Copied Link
+                Copied
               </>
             ) : (
               <>
@@ -386,27 +445,27 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
       ) : null}
 
       {error ? (
-        <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+        <div className="p-3 bg-[#EDAFB8]/35 border border-[#EDAFB8] rounded-lg text-xs font-medium text-[#4A5759]">
           {error}
         </div>
       ) : null}
 
-      {/* Exam Settings Strip */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 md:grid-cols-4 gap-4">
+      {/* Settings Strip */}
+      <section className="bg-white border border-[#DEDBD2] rounded-xl p-5 grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="md:col-span-2">
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Exam Title
+          <label className="block text-xs font-semibold text-[#4A5759] mb-1">
+            Title
           </label>
           <input
             type="text"
             value={draft.title}
             onChange={(e) => updateDraft({ title: e.target.value })}
-            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+            className={`w-full ${inputClass}`}
           />
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
+          <label className="block text-xs font-semibold text-[#4A5759] mb-1">
             Category
           </label>
           <select
@@ -414,7 +473,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
             onChange={(e) =>
               updateDraft({ category: e.target.value as TestCategory })
             }
-            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+            className={`w-full ${inputClass}`}
           >
             <option value="General English">General English</option>
             <option value="IELTS Reading">IELTS Reading</option>
@@ -424,8 +483,8 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Timer (minutes, 0 = untimed)
+          <label className="block text-xs font-semibold text-[#4A5759] mb-1">
+            Timer (min)
           </label>
           <input
             type="number"
@@ -435,12 +494,12 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
               const val = Number(e.target.value);
               updateDraft({ timerMinutes: val > 0 ? val : null });
             }}
-            className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
+            className={`w-full font-mono tabular-nums ${inputClass}`}
           />
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
+          <label className="block text-xs font-semibold text-[#4A5759] mb-1">
             Max Scale
           </label>
           <input
@@ -449,80 +508,124 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
             min={1}
             value={draft.maxScale}
             onChange={(e) => updateDraft({ maxScale: Number(e.target.value) })}
-            className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
+            className={`w-full font-mono tabular-nums ${inputClass}`}
           />
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Listening Playback Mode
+          <label className="block text-xs font-semibold text-[#4A5759] mb-1">
+            Audio Mode
           </label>
           <select
             value={draft.listeningMode}
             onChange={(e) =>
               updateDraft({ listeningMode: e.target.value as ListeningMode })
             }
-            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+            className={`w-full ${inputClass}`}
           >
-            <option value="strict">Strict Exam Mode (Single Pass)</option>
-            <option value="practice">Practice Mode (Seek + Speed)</option>
+            <option value="strict">Strict Exam</option>
+            <option value="practice">Practice</option>
           </select>
         </div>
 
-        <div className="flex items-center gap-2 pt-5">
-          <input
-            id="half-band-toggle"
-            type="checkbox"
-            checked={draft.ieltsHalfBandRounding}
-            onChange={(e) =>
-              updateDraft({ ieltsHalfBandRounding: e.target.checked })
-            }
-            className="accent-indigo-600 w-4 h-4 cursor-pointer"
-          />
-          <label
-            htmlFor="half-band-toggle"
-            className="text-xs font-medium text-slate-700 cursor-pointer"
-          >
-            IELTS 0.5 Half-Band Rounding
+        <div className="flex flex-col justify-center gap-2 pt-2">
+          <label className="flex items-center gap-2 text-xs font-semibold text-[#4A5759] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={draft.ieltsHalfBandRounding}
+              onChange={(e) =>
+                updateDraft({ ieltsHalfBandRounding: e.target.checked })
+              }
+              className="accent-[#4A5759] w-4 h-4 cursor-pointer"
+            />
+            IELTS 0.5 Rounding
           </label>
-        </div>
-
-        <div className="flex items-center gap-4 pt-5">
-          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+          <label className="flex items-center gap-2 text-xs font-semibold text-[#4A5759] cursor-pointer">
             <input
               type="checkbox"
               checked={draft.hasAnswerKey}
               onChange={(e) => updateDraft({ hasAnswerKey: e.target.checked })}
-              className="accent-indigo-600 w-4 h-4"
+              className="accent-[#4A5759] w-4 h-4 cursor-pointer"
             />
-            Auto-Grade Key Attached
+            Auto-Grade Key
           </label>
-          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+        </div>
+
+        {/* Screen Monitor Controls */}
+        <div className="p-3 bg-[#F7E1D7] border border-[#DEDBD2] rounded-lg space-y-2">
+          <label className="flex items-center justify-between text-xs font-bold text-[#4A5759] cursor-pointer">
+            <span className="inline-flex items-center gap-1.5">
+              <Shield className="w-3.5 h-3.5" />
+              Screen Monitor
+            </span>
             <input
               type="checkbox"
-              checked={draft.revealAnswersOnSubmit}
+              checked={draft.screenMonitor.enabled}
               onChange={(e) =>
-                updateDraft({ revealAnswersOnSubmit: e.target.checked })
+                updateDraft({
+                  screenMonitor: {
+                    ...draft.screenMonitor,
+                    enabled: e.target.checked,
+                  },
+                })
               }
-              className="accent-indigo-600 w-4 h-4"
+              className="accent-[#4A5759] w-4 h-4 cursor-pointer"
             />
-            Reveal on Submit
           </label>
+
+          {draft.screenMonitor.enabled ? (
+            <div className="space-y-1.5 pt-1 border-t border-[#DEDBD2]">
+              <label className="flex items-center justify-between text-xs text-[#4A5759] cursor-pointer">
+                <span>Require Fullscreen</span>
+                <input
+                  type="checkbox"
+                  checked={draft.screenMonitor.requireFullscreen}
+                  onChange={(e) =>
+                    updateDraft({
+                      screenMonitor: {
+                        ...draft.screenMonitor,
+                        requireFullscreen: e.target.checked,
+                      },
+                    })
+                  }
+                  className="accent-[#4A5759] w-3.5 h-3.5 cursor-pointer"
+                />
+              </label>
+              <div className="flex items-center justify-between text-xs text-[#4A5759]">
+                <span>Max violations</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={draft.screenMonitor.maxViolations}
+                  onChange={(e) =>
+                    updateDraft({
+                      screenMonitor: {
+                        ...draft.screenMonitor,
+                        maxViolations: Math.max(0, Number(e.target.value) || 0),
+                      },
+                    })
+                  }
+                  className="w-14 px-2 py-0.5 text-xs font-mono tabular-nums text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                />
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
 
-      {/* Media Assets & AI Audio Helper */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      {/* Media & Audio Helper */}
+      <section className="bg-white border border-[#DEDBD2] rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Headphones className="w-4 h-4 text-indigo-600" />
-            <h2 className="text-sm font-semibold text-slate-900">
-              Audio Tracks, AI Audio Helper &amp; Diagram Images
+            <Headphones className="w-4 h-4 text-[#4A5759]" />
+            <h2 className="text-sm font-bold text-[#4A5759]">
+              Media &amp; Audio Helper
             </h2>
           </div>
           <div className="flex items-center gap-2">
-            <label className="px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg cursor-pointer">
-              + Add Audio
+            <label className="px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer">
+              + Audio
               <input
                 type="file"
                 multiple
@@ -531,8 +634,8 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                 className="hidden"
               />
             </label>
-            <label className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">
-              + Add Diagram/Map
+            <label className="px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/50 rounded-lg cursor-pointer">
+              + Map Image
               <input
                 type="file"
                 multiple
@@ -545,11 +648,11 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
         </div>
 
         {draft.audioTracks.length > 0 ? (
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             {draft.audioTracks.map((track) => (
               <div
                 key={track.id}
-                className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-lg"
+                className="flex flex-wrap items-center justify-between gap-3 p-3 bg-[#F7E1D7]/70 border border-[#DEDBD2] rounded-lg"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <input
@@ -564,9 +667,9 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                         ),
                       })
                     }
-                    className="px-2.5 py-1 text-xs font-semibold bg-white border border-slate-200 rounded"
+                    className="px-2.5 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                   />
-                  <span className="text-xs text-slate-500 truncate">
+                  <span className="text-xs text-[#4A5759]/75 truncate">
                     {track.fileName}
                   </span>
                 </div>
@@ -576,49 +679,44 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                     type="button"
                     disabled={audioHelperLoading !== null}
                     onClick={() => runAudioHelper(track, 'transcribe')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-white border border-indigo-200 hover:bg-indigo-50 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#B0C4B1]/40 rounded-lg cursor-pointer"
                   >
                     {audioHelperLoading === `${track.id}-transcribe` ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Sparkles className="w-3.5 h-3.5" />
                     )}
-                    Transcribe Audio
+                    Transcribe
                   </button>
                   <button
                     type="button"
                     disabled={audioHelperLoading !== null}
                     onClick={() => runAudioHelper(track, 'timestamps')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#B0C4B1]/40 rounded-lg cursor-pointer"
                   >
                     {audioHelperLoading === `${track.id}-timestamps` ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Sparkles className="w-3.5 h-3.5" />
                     )}
-                    Suggest Section Timestamps
+                    Timestamps
                   </button>
                 </div>
               </div>
             ))}
           </div>
-        ) : (
-          <p className="text-xs text-slate-500">
-            No audio tracks attached. Upload audio if this exam includes
-            listening tasks.
-          </p>
-        )}
+        ) : null}
 
         {transcriptOutput !== null ? (
-          <div className="p-3.5 bg-indigo-50/50 border border-indigo-200 rounded-lg space-y-2">
+          <div className="p-3 bg-[#F7E1D7]/70 border border-[#DEDBD2] rounded-lg space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-indigo-900">
-                Gemini Audio Transcript
+              <span className="text-xs font-bold text-[#4A5759]">
+                Transcript
               </span>
               <button
                 type="button"
                 onClick={() => setTranscriptOutput(null)}
-                className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                className="text-xs text-[#4A5759] hover:underline cursor-pointer"
               >
                 Close
               </button>
@@ -627,28 +725,25 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
               rows={4}
               value={transcriptOutput}
               onChange={(e) => setTranscriptOutput(e.target.value)}
-              className="w-full p-2.5 text-xs font-mono bg-white border border-indigo-200 rounded"
+              className="w-full p-2 text-xs font-mono text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
             />
           </div>
         ) : null}
 
         {suggestedTimestamps.length > 0 ? (
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
-            <div className="text-xs font-semibold text-slate-800">
-              Suggested Listening Timestamps
-            </div>
+          <div className="p-3 bg-[#F7E1D7]/70 border border-[#DEDBD2] rounded-lg space-y-2">
+            <div className="text-xs font-bold text-[#4A5759]">Timestamps</div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               {suggestedTimestamps.map((ts, i) => (
                 <div
                   key={i}
-                  className="flex items-center justify-between gap-2 p-2 bg-white border border-slate-200 rounded text-xs"
+                  className="flex items-center justify-between gap-2 p-2 bg-white border border-[#DEDBD2] rounded text-xs text-[#4A5759]"
                 >
                   <div>
-                    <span className="font-mono font-semibold text-indigo-700">
+                    <span className="font-mono font-bold text-[#4A5759]">
                       {ts.startTimeSeconds}s
                     </span>{' '}
-                    · <span className="font-semibold">{ts.label}</span>
-                    <div className="text-slate-500">{ts.summary}</div>
+                    · {ts.label}
                   </div>
                   {draft.sections[i] ? (
                     <button
@@ -658,9 +753,9 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                           audioStartTime: ts.startTimeSeconds,
                         })
                       }
-                      className="px-2 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 rounded hover:bg-indigo-100 shrink-0 cursor-pointer"
+                      className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] rounded hover:bg-[#B0C4B1]/85 shrink-0 cursor-pointer"
                     >
-                      Apply to Sec {i + 1}
+                      Apply
                     </button>
                   ) : null}
                 </div>
@@ -670,13 +765,13 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
         ) : null}
 
         {draft.images.length > 0 ? (
-          <div className="flex flex-wrap gap-3 pt-2">
+          <div className="flex flex-wrap gap-2">
             {draft.images.map((img) => (
               <div
                 key={img.id}
-                className="flex items-center gap-2 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-[#F7E1D7] border border-[#DEDBD2] rounded-md text-xs text-[#4A5759]"
               >
-                <ImageIcon className="w-3.5 h-3.5 text-indigo-600" />
+                <ImageIcon className="w-3.5 h-3.5" />
                 <span>{img.label}</span>
               </div>
             ))}
@@ -684,17 +779,17 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
         ) : null}
       </section>
 
-      {/* Sections & Questions Editor */}
-      <div className="space-y-6">
+      {/* Sections Editor */}
+      <div className="space-y-5">
         {draft.sections.map((sec, secIdx) => (
           <section
             key={sec.id}
-            className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+            className="bg-white border border-[#DEDBD2] rounded-xl p-5 space-y-4"
           >
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
-              <div className="flex items-center gap-3 flex-1 min-w-[260px]">
-                <span className="text-xs font-mono font-semibold text-indigo-700">
-                  SECTION {secIdx + 1}
+            <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 bg-[#F7E1D7] rounded-lg">
+              <div className="flex items-center gap-3 flex-1 min-w-[240px]">
+                <span className="text-xs font-mono font-bold text-[#4A5759]">
+                  S{secIdx + 1}
                 </span>
                 <input
                   type="text"
@@ -702,7 +797,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                   onChange={(e) =>
                     updateSection(sec.id, { title: e.target.value })
                   }
-                  className="flex-1 px-3 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg"
+                  className="flex-1 px-3 py-1.5 text-sm font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                 />
               </div>
 
@@ -714,12 +809,12 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                       layoutType: e.target.value as SectionLayoutType,
                     })
                   }
-                  className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white"
+                  className="px-2.5 py-1.5 text-xs font-medium text-[#4A5759] border border-[#DEDBD2] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                 >
-                  <option value="listening">Listening Layout</option>
-                  <option value="reading">Split Reading Layout</option>
-                  <option value="cloze">Split Cloze Layout</option>
-                  <option value="focused">Focused Single-Column</option>
+                  <option value="listening">Listening</option>
+                  <option value="reading">Split Reading</option>
+                  <option value="cloze">Split Cloze</option>
+                  <option value="focused">Focused</option>
                 </select>
 
                 {sec.layoutType === 'listening' && draft.audioTracks.length > 0 ? (
@@ -731,9 +826,9 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                           audioTrackId: e.target.value || undefined,
                         })
                       }
-                      className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
+                      className="px-2.5 py-1.5 text-xs text-[#4A5759] border border-[#DEDBD2] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                     >
-                      <option value="">No Audio Track</option>
+                      <option value="">No Track</option>
                       {draft.audioTracks.map((t) => (
                         <option key={t.id} value={t.id}>
                           {t.label}
@@ -744,14 +839,13 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                       type="number"
                       min={0}
                       placeholder="Start (s)"
-                      title="Start timestamp in seconds"
                       value={sec.audioStartTime ?? 0}
                       onChange={(e) =>
                         updateSection(sec.id, {
                           audioStartTime: Number(e.target.value),
                         })
                       }
-                      className="w-20 px-2 py-1.5 text-xs font-mono border border-slate-200 rounded-lg"
+                      className="w-16 px-2 py-1.5 text-xs font-mono text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                     />
                   </>
                 ) : null}
@@ -759,7 +853,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => removeSection(sec.id)}
-                  className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                  className="p-1.5 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer"
                   aria-label="Delete section"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -767,55 +861,38 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Instructions
-                </label>
+            {(sec.layoutType === 'reading' || sec.layoutType === 'cloze') && (
+              <div className="space-y-2 p-3 bg-[#F7E1D7]/55 border border-[#DEDBD2] rounded-lg">
                 <input
                   type="text"
-                  value={sec.instructions}
+                  value={sec.passageTitle || ''}
                   onChange={(e) =>
-                    updateSection(sec.id, { instructions: e.target.value })
+                    updateSection(sec.id, { passageTitle: e.target.value })
                   }
-                  className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+                  placeholder="Passage Title"
+                  className="w-full px-3 py-1.5 text-sm font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                />
+                <textarea
+                  rows={5}
+                  value={sec.passageText || ''}
+                  onChange={(e) =>
+                    updateSection(sec.id, { passageText: e.target.value })
+                  }
+                  placeholder="Passage text ({{1}}, {{2}} for blanks)..."
+                  className="w-full px-3 py-2 text-xs leading-relaxed text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                 />
               </div>
+            )}
 
-              {(sec.layoutType === 'reading' || sec.layoutType === 'cloze') && (
-                <div className="space-y-2 p-3.5 bg-slate-50 border border-slate-200 rounded-lg">
-                  <input
-                    type="text"
-                    value={sec.passageTitle || ''}
-                    onChange={(e) =>
-                      updateSection(sec.id, { passageTitle: e.target.value })
-                    }
-                    placeholder="Passage Title"
-                    className="w-full px-3 py-1.5 text-sm font-semibold bg-white border border-slate-200 rounded"
-                  />
-                  <textarea
-                    rows={5}
-                    value={sec.passageText || ''}
-                    onChange={(e) =>
-                      updateSection(sec.id, { passageText: e.target.value })
-                    }
-                    placeholder="Passage text (for Cloze tests, use {{1}}, {{2}} for numbered inline blanks)..."
-                    className="w-full px-3 py-2 text-xs leading-relaxed bg-white border border-slate-200 rounded"
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Questions inside section */}
-            <div className="space-y-4">
+            <div className="space-y-3">
               {sec.questions.map((q) => (
                 <div
                   key={q.id}
-                  className="p-4 bg-slate-50/70 border border-slate-200 rounded-xl space-y-3"
+                  className="p-4 bg-[#DEDBD2]/35 border border-[#DEDBD2] rounded-xl space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
-                      <span className="text-xs font-mono font-bold text-slate-900">
+                      <span className="text-xs font-mono font-bold text-[#4A5759]">
                         Q{q.number}
                       </span>
                       <select
@@ -825,7 +902,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                             type: e.target.value as QuestionType,
                           })
                         }
-                        className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded"
+                        className="px-2.5 py-1 text-xs font-medium text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                       >
                         {Object.entries(QUESTION_TYPE_LABELS).map(
                           ([val, label]) => (
@@ -838,25 +915,23 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <label className="text-xs text-slate-600 flex items-center gap-1">
-                        Points:
-                        <input
-                          type="number"
-                          min={0.5}
-                          step={0.5}
-                          value={q.points}
-                          onChange={(e) =>
-                            updateQuestion(sec.id, q.id, {
-                              points: Number(e.target.value) || 1,
-                            })
-                          }
-                          className="w-16 px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded"
-                        />
-                      </label>
+                      <input
+                        type="number"
+                        min={0.5}
+                        step={0.5}
+                        value={q.points}
+                        onChange={(e) =>
+                          updateQuestion(sec.id, q.id, {
+                            points: Number(e.target.value) || 1,
+                          })
+                        }
+                        title="Points"
+                        className="w-16 px-2 py-1 text-xs font-mono text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                      />
                       <button
                         type="button"
                         onClick={() => removeQuestion(sec.id, q.id)}
-                        className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                        className="p-1 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer"
                         aria-label="Delete question"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -870,26 +945,22 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                     onChange={(e) =>
                       updateQuestion(sec.id, q.id, { prompt: e.target.value })
                     }
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                    className="w-full px-3 py-2 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                   />
 
-                  {/* Word Limit controls */}
                   {(q.type === 'gap_fill' || q.type === 'form_table') && (
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="text-xs text-slate-600 flex items-center gap-1.5">
-                        Word Limit:
-                        <input
-                          type="number"
-                          min={1}
-                          value={q.wordLimit ?? 2}
-                          onChange={(e) =>
-                            updateQuestion(sec.id, q.id, {
-                              wordLimit: Number(e.target.value),
-                            })
-                          }
-                          className="w-16 px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded"
-                        />
-                      </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        value={q.wordLimit ?? 2}
+                        onChange={(e) =>
+                          updateQuestion(sec.id, q.id, {
+                            wordLimit: Number(e.target.value),
+                          })
+                        }
+                        className="w-16 px-2 py-1 text-xs font-mono text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                      />
                       <input
                         type="text"
                         value={q.wordLimitText || ''}
@@ -898,40 +969,33 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                             wordLimitText: e.target.value,
                           })
                         }
-                        placeholder="e.g. NO MORE THAN TWO WORDS AND/OR A NUMBER"
-                        className="flex-1 min-w-[220px] px-2.5 py-1 text-xs bg-white border border-slate-200 rounded"
+                        placeholder="Word limit rule"
+                        className="flex-1 min-w-[200px] px-2.5 py-1 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                       />
                     </div>
                   )}
 
-                  {/* Map / Diagram Image Selector */}
                   {q.type === 'map_labeling' && (
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="text-xs font-semibold text-slate-700">
-                        Attached Diagram/Map:
-                      </label>
-                      <select
-                        value={q.imageId || ''}
-                        onChange={(e) =>
-                          updateQuestion(sec.id, q.id, {
-                            imageId: e.target.value || undefined,
-                          })
-                        }
-                        className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded"
-                      >
-                        <option value="">None selected</option>
-                        {draft.images.map((img) => (
-                          <option key={img.id} value={img.id}>
-                            {img.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <select
+                      value={q.imageId || ''}
+                      onChange={(e) =>
+                        updateQuestion(sec.id, q.id, {
+                          imageId: e.target.value || undefined,
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                    >
+                      <option value="">Attach Image...</option>
+                      {draft.images.map((img) => (
+                        <option key={img.id} value={img.id}>
+                          {img.label}
+                        </option>
+                      ))}
+                    </select>
                   )}
 
-                  {/* Sentence Rewrite helpers */}
                   {q.type === 'sentence_rewrite' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <input
                         type="text"
                         value={q.rewriteKeyword || ''}
@@ -940,8 +1004,8 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                             rewriteKeyword: e.target.value,
                           })
                         }
-                        placeholder="Optional keyword (e.g., DESPITE)"
-                        className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded"
+                        placeholder="Keyword"
+                        className="px-3 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                       />
                       <input
                         type="text"
@@ -951,42 +1015,36 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                             rewriteStarter: e.target.value,
                           })
                         }
-                        placeholder="Optional sentence starter"
-                        className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded"
+                        placeholder="Starter"
+                        className="px-3 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                       />
                     </div>
                   )}
 
-                  {/* Options editor */}
                   {(q.type === 'mcq' ||
                     q.type === 'cloze_mcq' ||
                     q.type === 'tfng' ||
                     q.type === 'ynng' ||
                     q.type === 'matching_headings' ||
                     q.type === 'map_labeling') && (
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-semibold text-slate-600">
-                        Options (one per line)
-                      </div>
-                      <textarea
-                        rows={3}
-                        value={(q.options || []).join('\n')}
-                        onChange={(e) =>
-                          updateQuestion(sec.id, q.id, {
-                            options: e.target.value.split('\n'),
-                          })
-                        }
-                        className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded"
-                      />
-                    </div>
+                    <textarea
+                      rows={3}
+                      value={(q.options || []).join('\n')}
+                      onChange={(e) =>
+                        updateQuestion(sec.id, q.id, {
+                          options: e.target.value.split('\n'),
+                        })
+                      }
+                      placeholder="Options (1 per line)"
+                      className="w-full px-3 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                    />
                   )}
 
-                  {/* Form / Table Completion Matrix Editor */}
                   {q.type === 'form_table' && q.tableRows ? (
-                    <div className="space-y-2 bg-white border border-slate-200 rounded-lg p-3">
+                    <div className="space-y-2 bg-white border border-[#DEDBD2] rounded-lg p-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-700">
-                          Form / Table Rows &amp; Inline Blanks
+                        <span className="text-xs font-bold text-[#4A5759]">
+                          Table Rows
                         </span>
                         <button
                           type="button"
@@ -994,9 +1052,9 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                             const blankId = `blank_${Date.now()}`;
                             const newRow: FormTableRow = {
                               cells: [
-                                { text: 'New Row Label' },
+                                { text: 'Label' },
                                 {
-                                  text: `Value: {{${blankId}}}`,
+                                  text: `{{${blankId}}}`,
                                   blankId,
                                   blankNumber: q.number,
                                   answerKey: '',
@@ -1008,49 +1066,47 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                               tableRows: [...(q.tableRows || []), newRow],
                             });
                           }}
-                          className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                          className="text-xs font-semibold text-[#4A5759] hover:underline cursor-pointer"
                         >
-                          + Add Row
+                          + Row
                         </button>
                       </div>
-                      <div className="space-y-2">
-                        {q.tableRows.map((row, rIdx) => (
-                          <div
-                            key={rIdx}
-                            className="grid grid-cols-1 md:grid-cols-2 gap-2 p-2 bg-slate-50 rounded border border-slate-200"
-                          >
-                            {row.cells.map((cell, cIdx) => (
-                              <div key={cIdx} className="space-y-1">
+                      {q.tableRows.map((row, rIdx) => (
+                        <div
+                          key={rIdx}
+                          className="grid grid-cols-1 md:grid-cols-2 gap-2 p-2 bg-[#F7E1D7]/60 rounded border border-[#DEDBD2]"
+                        >
+                          {row.cells.map((cell, cIdx) => (
+                            <div key={cIdx} className="space-y-1">
+                              <input
+                                type="text"
+                                value={cell.text}
+                                onChange={(e) => {
+                                  const nextRows = (q.tableRows || []).map(
+                                    (r, ri) =>
+                                      ri === rIdx
+                                        ? {
+                                            cells: r.cells.map((c, ci) =>
+                                              ci === cIdx
+                                                ? { ...c, text: e.target.value }
+                                                : c
+                                            ),
+                                          }
+                                        : r
+                                  );
+                                  updateQuestion(sec.id, q.id, {
+                                    tableRows: nextRows,
+                                  });
+                                }}
+                                className="w-full px-2 py-1 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                              />
+                              {cell.blankId ? (
                                 <input
                                   type="text"
-                                  value={cell.text}
+                                  value={cell.answerKey || ''}
                                   onChange={(e) => {
                                     const nextRows = (q.tableRows || []).map(
                                       (r, ri) =>
-                                        ri === rIdx
-                                          ? {
-                                              cells: r.cells.map((c, ci) =>
-                                                ci === cIdx
-                                                  ? { ...c, text: e.target.value }
-                                                  : c
-                                              ),
-                                            }
-                                          : r
-                                    );
-                                    updateQuestion(sec.id, q.id, {
-                                      tableRows: nextRows,
-                                    });
-                                  }}
-                                  className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded"
-                                />
-                                {cell.blankId ? (
-                                  <input
-                                    type="text"
-                                    value={cell.answerKey || ''}
-                                    onChange={(e) => {
-                                      const nextRows = (
-                                        q.tableRows || []
-                                      ).map((r, ri) =>
                                         ri === rIdx
                                           ? {
                                               cells: r.cells.map((c, ci) =>
@@ -1063,88 +1119,63 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                                               ),
                                             }
                                           : r
-                                      );
-                                      updateQuestion(sec.id, q.id, {
-                                        tableRows: nextRows,
-                                      });
-                                    }}
-                                    placeholder="Blank answer key (e.g. 15 / fifteen)"
-                                    className="w-full px-2 py-1 text-xs font-mono bg-emerald-50 border border-emerald-200 rounded"
-                                  />
-                                ) : null}
-                              </div>
-                            ))}
-                          </div>
-                        ))}
-                      </div>
+                                    );
+                                    updateQuestion(sec.id, q.id, {
+                                      tableRows: nextRows,
+                                    });
+                                  }}
+                                  placeholder="Key (15 / fifteen)"
+                                  className="w-full px-2 py-1 text-xs font-mono text-[#4A5759] bg-white border border-[#B0C4B1] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                                />
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      ))}
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          Answer Key (use / for acceptable variants, e.g., 15 / fifteen)
-                        </label>
-                        <input
-                          type="text"
-                          value={q.answerKey || ''}
-                          onChange={(e) =>
-                            updateQuestion(sec.id, q.id, {
-                              answerKey: e.target.value,
-                            })
-                          }
-                          placeholder="e.g., colour / color"
-                          className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          Explanation (Shown on review)
-                        </label>
-                        <input
-                          type="text"
-                          value={q.explanation || ''}
-                          onChange={(e) =>
-                            updateQuestion(sec.id, q.id, {
-                              explanation: e.target.value,
-                            })
-                          }
-                          placeholder="Brief rationale for students..."
-                          className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded"
-                        />
-                      </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={q.answerKey || ''}
+                        onChange={(e) =>
+                          updateQuestion(sec.id, q.id, {
+                            answerKey: e.target.value,
+                          })
+                        }
+                        placeholder="Answer Key (e.g. 15 / fifteen)"
+                        className="w-full px-3 py-1.5 text-xs font-mono text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                      />
+                      <input
+                        type="text"
+                        value={q.explanation || ''}
+                        onChange={(e) =>
+                          updateQuestion(sec.id, q.id, {
+                            explanation: e.target.value,
+                          })
+                        }
+                        placeholder="Explanation"
+                        className="w-full px-3 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                      />
                     </div>
                   )}
                 </div>
               ))}
             </div>
 
-            {/* Add Question Bar */}
-            <div className="flex flex-wrap items-center gap-2 pt-2">
-              <span className="text-xs font-semibold text-slate-500">
-                Add Question:
-              </span>
-              {(
-                [
-                  'mcq',
-                  'cloze_mcq',
-                  'tfng',
-                  'ynng',
-                  'matching_headings',
-                  'gap_fill',
-                  'form_table',
-                  'map_labeling',
-                  'sentence_rewrite',
-                ] as QuestionType[]
-              ).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => addQuestion(sec.id, t)}
-                  className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 rounded-md transition-colors cursor-pointer"
-                >
-                  + {t.replace('_', ' ')}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-1.5 pt-2">
+              {(Object.keys(QUESTION_TYPE_LABELS) as QuestionType[]).map(
+                (t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => addQuestion(sec.id, t)}
+                    className="px-2.5 py-1 text-xs font-medium text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/60 rounded-md transition-colors cursor-pointer"
+                  >
+                    + {QUESTION_TYPE_LABELS[t]}
+                  </button>
+                )
+              )}
             </div>
           </section>
         ))}
@@ -1152,10 +1183,10 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
         <button
           type="button"
           onClick={addSection}
-          className="w-full py-3 border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-xl text-xs font-semibold text-slate-700 hover:text-indigo-700 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          className="w-full py-3 border-2 border-dashed border-[#4A5759]/40 hover:border-[#4A5759] hover:bg-[#F7E1D7]/60 rounded-xl text-xs font-semibold text-[#4A5759] flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          Add New Section
+          Add Section
         </button>
       </div>
     </div>

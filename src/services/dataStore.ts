@@ -1,6 +1,7 @@
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -15,22 +16,35 @@ import {
   orderBy,
   query,
   setDoc,
+  updateDoc,
   where,
+  type DocumentData,
+  type Query,
 } from 'firebase/firestore';
 import {
   auth,
   db,
+  firebaseConfig,
   googleProvider,
   handleFirestoreError,
   isFirebaseConfigured,
   OperationType,
 } from '../firebaseConfig';
-import type {
-  ExamTest,
-  Submission,
-  UserProfile,
-  UserRole,
+import {
+  ADMIN_EMAIL,
+  type AppNotification,
+  type ExamTest,
+  type Submission,
+  type TeacherAccountRecord,
+  type UserProfile,
+  type UserRole,
 } from '../types/exam';
+import {
+  apiFetch,
+  clearJwtSession,
+  issueDemoJwtSession,
+  issueFirebaseJwtSession,
+} from './apiClient';
 import {
   createDemoSubmissions,
   createDemoTests,
@@ -38,10 +52,36 @@ import {
 } from './demoSeed';
 
 const LS_USERS_KEY = 'examflow_demo_users_v1';
-const LS_ACTIVE_USER_KEY = 'examflow_active_demo_user_v1';
+const LS_TEACHER_ACCOUNTS_KEY = 'webtutor_demo_teacher_accounts_v1';
+const LS_NOTIFICATIONS_KEY = 'webtutor_demo_notifications_v1';
 const LS_TESTS_KEY = 'examflow_demo_tests_v1';
 const LS_SUBMISSIONS_KEY = 'examflow_demo_submissions_v1';
 const LS_SEEDED_KEY = 'examflow_demo_seeded_v1';
+
+export class PendingTeacherVerificationError extends Error {
+  email: string;
+  justCreated: boolean;
+
+  constructor(email: string, justCreated = false) {
+    super(
+      justCreated
+        ? `Account created. Verification notice sent to ${ADMIN_EMAIL}.`
+        : `Pending verification by ${ADMIN_EMAIL}.`
+    );
+    this.name = 'PendingTeacherVerificationError';
+    this.email = email;
+    this.justCreated = justCreated;
+  }
+}
+
+export function isAdminEmail(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase() === ADMIN_EMAIL;
+}
+
+export function isAdminUser(user?: UserProfile | null): boolean {
+  if (!user) return false;
+  return Boolean(user.isAdmin || isAdminEmail(user.email));
+}
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -65,71 +105,278 @@ export async function ensureDemoSeeded(): Promise<void> {
     writeJson(LS_SUBMISSIONS_KEY, submissions);
     localStorage.setItem(LS_SEEDED_KEY, '1');
   }
+  const existingTeachers = readJson<TeacherAccountRecord[]>(
+    LS_TEACHER_ACCOUNTS_KEY,
+    []
+  );
+  if (existingTeachers.length === 0) {
+    writeJson(LS_TEACHER_ACCOUNTS_KEY, [
+      {
+        uid: 'demo-teacher-01',
+        email: 'eleanor.vance@web-tutor.demo',
+        displayName: 'Dr. Eleanor Vance',
+        verified: true,
+        createdAt: '2026-12-05T09:00:00.000Z',
+        verifiedAt: '2026-12-05T09:00:00.000Z',
+        verifiedBy: ADMIN_EMAIL,
+      },
+    ]);
+  }
   await ensureDemoAudioSeeded();
 }
 
-export function getActiveDemoUser(): UserProfile | null {
-  return readJson<UserProfile | null>(LS_ACTIVE_USER_KEY, null);
+async function notifyTeacherRequestOnServer(params: {
+  uid: string;
+  email: string;
+  displayName: string;
+  idToken?: string;
+}): Promise<AppNotification | null> {
+  try {
+    const resp = await apiFetch('/api/notifications/teacher-request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid: params.uid,
+        email: params.email,
+        displayName: params.displayName,
+        idToken: params.idToken,
+        projectId: params.idToken ? firebaseConfig.projectId : undefined,
+      }),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { notification?: AppNotification };
+    return data.notification || null;
+  } catch {
+    return null;
+  }
 }
 
-export function signInDemoAccount(
-  role: UserRole,
+function upsertDemoTeacherRecord(record: TeacherAccountRecord): void {
+  const list = readJson<TeacherAccountRecord[]>(LS_TEACHER_ACCOUNTS_KEY, []);
+  const idx = list.findIndex(
+    (t) =>
+      t.uid === record.uid ||
+      t.email.toLowerCase() === record.email.toLowerCase()
+  );
+  if (idx >= 0) {
+    list[idx] = { ...list[idx], ...record };
+  } else {
+    list.unshift(record);
+  }
+  writeJson(LS_TEACHER_ACCOUNTS_KEY, list);
+}
+
+function pushDemoNotification(notif: AppNotification): void {
+  const list = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, []);
+  if (!list.some((n) => n.id === notif.id)) {
+    list.unshift(notif);
+    writeJson(LS_NOTIFICATIONS_KEY, list);
+  }
+}
+
+export async function signInDemoAccount(
+  roleOrAdmin: UserRole | 'admin',
   customName?: string,
   customEmail?: string
-): UserProfile {
-  const profile: UserProfile =
-    role === 'teacher'
-      ? {
-          uid: 'demo-teacher-01',
-          email: customEmail || 'eleanor.vance@examflow.demo',
-          displayName: customName || 'Dr. Eleanor Vance',
-          role: 'teacher',
-          isDemo: true,
-          createdAt: new Date().toISOString(),
-        }
-      : {
-          uid: 'demo-student-02',
-          email: customEmail || 'alex.rivera@student.demo',
-          displayName: customName || 'Alex Rivera',
-          role: 'student',
-          isDemo: true,
-          createdAt: new Date().toISOString(),
-        };
-  writeJson(LS_ACTIVE_USER_KEY, profile);
-  return profile;
+): Promise<UserProfile> {
+  const isAdmin = roleOrAdmin === 'admin';
+  const role: UserRole = isAdmin ? 'teacher' : roleOrAdmin;
+  const uid = isAdmin
+    ? 'demo-admin-01'
+    : role === 'teacher'
+      ? 'demo-teacher-01'
+      : 'demo-student-02';
+  const email = isAdmin
+    ? ADMIN_EMAIL
+    : role === 'teacher'
+      ? customEmail || 'eleanor.vance@web-tutor.demo'
+      : customEmail || 'alex.rivera@student.demo';
+  const displayName = isAdmin
+    ? 'Hoang Mai Tuan Hiep (Admin)'
+    : role === 'teacher'
+      ? customName || 'Dr. Eleanor Vance'
+      : customName || 'Alex Rivera';
+
+  const profile = await issueDemoJwtSession({
+    uid,
+    email,
+    displayName,
+    role,
+  });
+  return { ...profile, isAdmin };
 }
 
-export function demoSignUpOrSignInEmail(
+export async function demoSignUpOrSignInEmail(
   email: string,
   _password: string,
   role: UserRole,
   displayName?: string,
   isSignUp = false
-): UserProfile {
+): Promise<UserProfile> {
   const users = readJson<Record<string, UserProfile>>(LS_USERS_KEY, {});
   const normalized = email.trim().toLowerCase();
-  if (!isSignUp && users[normalized]) {
-    writeJson(LS_ACTIVE_USER_KEY, users[normalized]);
-    return users[normalized];
+  const isAdmin = isAdminEmail(normalized);
+  const existing = users[normalized];
+
+  if (!isSignUp && existing) {
+    const resolvedRole: UserRole = isAdmin ? 'teacher' : existing.role;
+    try {
+      const sessionUser = await issueDemoJwtSession({
+        uid: existing.uid,
+        email: existing.email,
+        displayName: existing.displayName,
+        role: resolvedRole,
+        isSignUp: false,
+      });
+      users[normalized] = sessionUser;
+      writeJson(LS_USERS_KEY, users);
+      return sessionUser;
+    } catch (err) {
+      if ((err as { pendingVerification?: boolean }).pendingVerification) {
+        throw new PendingTeacherVerificationError(normalized, false);
+      }
+      throw err;
+    }
   }
-  const newProfile: UserProfile = {
-    uid: `demo-${role}-${Date.now()}`,
+
+  const finalRole: UserRole = isAdmin ? 'teacher' : role;
+  const finalName =
+    displayName?.trim() ||
+    existing?.displayName ||
+    normalized.split('@')[0].replace(/[._]/g, ' ');
+  const uid = existing?.uid || `demo-${finalRole}-${Date.now()}`;
+  const now = new Date().toISOString();
+
+  if (finalRole === 'teacher' && !isAdmin) {
+    const unverifiedProfile: UserProfile = {
+      uid,
+      email: normalized,
+      displayName: finalName,
+      role: 'teacher',
+      verified: false,
+      isDemo: true,
+      createdAt: existing?.createdAt || now,
+    };
+    users[normalized] = unverifiedProfile;
+    writeJson(LS_USERS_KEY, users);
+
+    upsertDemoTeacherRecord({
+      uid,
+      email: normalized,
+      displayName: finalName,
+      verified: false,
+      createdAt: unverifiedProfile.createdAt,
+      updatedAt: now,
+    });
+
+    const serverNotif = await notifyTeacherRequestOnServer({
+      uid,
+      email: normalized,
+      displayName: finalName,
+    });
+    pushDemoNotification(
+      serverNotif || {
+        id: `notif-req-${uid}-${Date.now()}`,
+        recipientEmail: ADMIN_EMAIL,
+        type: 'teacher_verification_request',
+        title: 'Teacher Account Request',
+        message: `${finalName} (${normalized}) requested a Teacher account.`,
+        targetUserId: uid,
+        targetUserName: finalName,
+        targetUserEmail: normalized,
+        status: 'pending',
+        read: false,
+        createdAt: now,
+      }
+    );
+
+    throw new PendingTeacherVerificationError(normalized, true);
+  }
+
+  const sessionUser = await issueDemoJwtSession({
+    uid,
     email: normalized,
-    displayName:
-      displayName?.trim() ||
-      normalized.split('@')[0].replace(/[._]/g, ' '),
-    role,
-    isDemo: true,
-    createdAt: new Date().toISOString(),
-  };
-  users[normalized] = newProfile;
+    displayName: finalName,
+    role: finalRole,
+    isSignUp,
+  });
+  users[normalized] = sessionUser;
   writeJson(LS_USERS_KEY, users);
-  writeJson(LS_ACTIVE_USER_KEY, newProfile);
-  return newProfile;
+  return sessionUser;
 }
 
-export function clearDemoSession(): void {
-  localStorage.removeItem(LS_ACTIVE_USER_KEY);
+function isPermissionDeniedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  const message =
+    err instanceof Error
+      ? err.message
+      : String((err as { message?: unknown }).message ?? err);
+  return (
+    code === 'permission-denied' ||
+    message.toLowerCase().includes('missing or insufficient permissions')
+  );
+}
+
+async function ensureTeacherRecordsAndRequest(params: {
+  uid: string;
+  email: string;
+  displayName: string;
+  createdAt: string;
+  idToken: string;
+  verified: boolean;
+}): Promise<void> {
+  if (db) {
+    try {
+      const teacherDocRef = doc(db, 'teacher_accounts', params.uid);
+      const teacherSnap = await getDoc(teacherDocRef);
+      if (!teacherSnap.exists()) {
+        await setDoc(teacherDocRef, {
+          uid: params.uid,
+          email: params.email,
+          displayName: params.displayName,
+          verified: params.verified,
+          createdAt: params.createdAt,
+        });
+      }
+      if (!params.verified) {
+        const notifId = `notif_req_${params.uid}`;
+        const notifRef = doc(db, 'notifications', notifId);
+        const notifSnap = await getDoc(notifRef);
+        if (!notifSnap.exists()) {
+          await setDoc(notifRef, {
+            id: notifId,
+            recipientEmail: ADMIN_EMAIL,
+            type: 'teacher_verification_request',
+            title: 'Teacher Account Request',
+            message: `${params.displayName} (${params.email}) requested a Teacher account.`,
+            targetUserId: params.uid,
+            targetUserName: params.displayName,
+            targetUserEmail: params.email,
+            status: 'pending',
+            read: false,
+            createdAt: params.createdAt,
+          });
+        }
+      }
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          '[Firestore] Permissions pending for teacher_accounts/notifications. Deploy updated firestore.rules; syncing request via server.'
+        );
+      } else {
+        throw err;
+      }
+    }
+  }
+  if (!params.verified) {
+    await notifyTeacherRequestOnServer({
+      uid: params.uid,
+      email: params.email,
+      displayName: params.displayName,
+      idToken: params.idToken,
+    });
+  }
 }
 
 export async function signInWithFirebaseEmail(
@@ -140,28 +387,73 @@ export async function signInWithFirebaseEmail(
     throw new Error('Firebase is not configured.');
   }
   const cred = await signInWithEmailAndPassword(auth, email, password);
+  const userEmail = (cred.user.email || email).trim().toLowerCase();
+  const isAdmin = isAdminEmail(userEmail);
+
+  if (isAdmin && !cred.user.emailVerified) {
+    try {
+      await sendEmailVerification(cred.user);
+    } catch {
+      // Ignore rate-limit errors
+    }
+    await signOut(auth);
+    throw new Error(
+      `Admin email (${ADMIN_EMAIL}) must be verified. Check inbox or use Google Sign-In.`
+    );
+  }
+
   const userRef = doc(db, 'users', cred.user.uid);
+  let profile: UserProfile | null = null;
   try {
     const snap = await getDoc(userRef);
     if (snap.exists()) {
-      return snap.data() as UserProfile;
+      profile = snap.data() as UserProfile;
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `users/${cred.user.uid}`);
   }
-  const fallbackProfile: UserProfile = {
-    uid: cred.user.uid,
-    email: cred.user.email || email,
-    displayName: cred.user.displayName || email.split('@')[0],
-    role: 'student',
-    createdAt: new Date().toISOString(),
-  };
-  try {
-    await setDoc(userRef, fallbackProfile);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `users/${cred.user.uid}`);
+
+  if (!profile) {
+    const now = new Date().toISOString();
+    profile = {
+      uid: cred.user.uid,
+      email: userEmail,
+      displayName: cred.user.displayName || userEmail.split('@')[0],
+      role: isAdmin ? 'teacher' : 'student',
+      verified: true,
+      createdAt: now,
+    };
+    try {
+      await setDoc(userRef, profile);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${cred.user.uid}`);
+    }
   }
-  return fallbackProfile;
+
+  const idToken = await cred.user.getIdToken();
+
+  if (!isAdmin && profile.role === 'teacher' && profile.verified !== true) {
+    try {
+      await ensureTeacherRecordsAndRequest({
+        uid: profile.uid,
+        email: profile.email,
+        displayName: profile.displayName,
+        createdAt: profile.createdAt,
+        idToken,
+        verified: false,
+      });
+    } catch {
+      // Best-effort notification sync
+    }
+    await signOut(auth);
+    throw new PendingTeacherVerificationError(profile.email, false);
+  }
+
+  return issueFirebaseJwtSession({
+    idToken,
+    projectId: firebaseConfig.projectId,
+    databaseId: firebaseConfig.firestoreDatabaseId,
+  });
 }
 
 export async function signUpWithFirebaseEmail(
@@ -177,19 +469,83 @@ export async function signUpWithFirebaseEmail(
   if (displayName) {
     await updateProfile(cred.user, { displayName });
   }
+  const finalEmail = (cred.user.email || email).trim().toLowerCase();
+  const isAdmin = isAdminEmail(finalEmail);
+  const finalRole: UserRole = isAdmin ? 'teacher' : role;
+  const verified = finalRole === 'student' || isAdmin;
+  const now = new Date().toISOString();
+
   const profile: UserProfile = {
     uid: cred.user.uid,
-    email: cred.user.email || email,
-    displayName: displayName || email.split('@')[0],
-    role,
-    createdAt: new Date().toISOString(),
+    email: finalEmail,
+    displayName: displayName || finalEmail.split('@')[0],
+    role: finalRole,
+    verified,
+    createdAt: now,
   };
+
   try {
     await setDoc(doc(db, 'users', cred.user.uid), profile);
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `users/${cred.user.uid}`);
+    if (isPermissionDeniedError(err)) {
+      console.warn(
+        '[Firestore] Legacy users schema active; writing compatibility user profile until firestore.rules is deployed.'
+      );
+      try {
+        await setDoc(doc(db, 'users', cred.user.uid), {
+          uid: profile.uid,
+          email: profile.email,
+          displayName: profile.displayName,
+          role: profile.role,
+          createdAt: profile.createdAt,
+        });
+      } catch (legacyErr) {
+        handleFirestoreError(
+          legacyErr,
+          OperationType.CREATE,
+          `users/${cred.user.uid}`
+        );
+      }
+    } else {
+      handleFirestoreError(err, OperationType.CREATE, `users/${cred.user.uid}`);
+    }
   }
-  return profile;
+
+  const idToken = await cred.user.getIdToken();
+
+  if (finalRole === 'teacher') {
+    await ensureTeacherRecordsAndRequest({
+      uid: profile.uid,
+      email: profile.email,
+      displayName: profile.displayName,
+      createdAt: now,
+      idToken,
+      verified,
+    });
+  }
+
+  if (finalRole === 'teacher' && !verified) {
+    await signOut(auth);
+    throw new PendingTeacherVerificationError(finalEmail, true);
+  }
+
+  if (isAdmin && !cred.user.emailVerified) {
+    try {
+      await sendEmailVerification(cred.user);
+    } catch {
+      // Best-effort
+    }
+    await signOut(auth);
+    throw new Error(
+      `Verification email sent to ${ADMIN_EMAIL}. Verify email or use Google Sign-In.`
+    );
+  }
+
+  return issueFirebaseJwtSession({
+    idToken,
+    projectId: firebaseConfig.projectId,
+    databaseId: firebaseConfig.firestoreDatabaseId,
+  });
 }
 
 export async function signInWithFirebaseGoogle(
@@ -200,38 +556,115 @@ export async function signInWithFirebaseGoogle(
   }
   const cred = await signInWithPopup(auth, googleProvider);
   const userRef = doc(db, 'users', cred.user.uid);
+  const userEmail = (cred.user.email || '').trim().toLowerCase();
+  const isAdmin = isAdminEmail(userEmail) && cred.user.emailVerified;
+
+  let profile: UserProfile | null = null;
+  let isNew = false;
+
   try {
     const snap = await getDoc(userRef);
     if (snap.exists()) {
-      return snap.data() as UserProfile;
+      profile = snap.data() as UserProfile;
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `users/${cred.user.uid}`);
   }
-  const profile: UserProfile = {
-    uid: cred.user.uid,
-    email: cred.user.email || '',
-    displayName: cred.user.displayName || 'ExamFlow User',
-    role: defaultRole,
-    createdAt: new Date().toISOString(),
-  };
-  try {
-    await setDoc(userRef, profile);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `users/${cred.user.uid}`);
+
+  const idToken = await cred.user.getIdToken();
+
+  if (!profile) {
+    isNew = true;
+    const now = new Date().toISOString();
+    const finalRole: UserRole = isAdmin ? 'teacher' : defaultRole;
+    const verified = finalRole === 'student' || isAdmin;
+    profile = {
+      uid: cred.user.uid,
+      email: userEmail,
+      displayName: cred.user.displayName || 'Web-tutor User',
+      role: finalRole,
+      verified,
+      createdAt: now,
+    };
+    try {
+      await setDoc(userRef, profile);
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          '[Firestore] Legacy users schema active; writing compatibility user profile until firestore.rules is deployed.'
+        );
+        try {
+          await setDoc(userRef, {
+            uid: profile.uid,
+            email: profile.email,
+            displayName: profile.displayName,
+            role: profile.role,
+            createdAt: profile.createdAt,
+          });
+        } catch (legacyErr) {
+          handleFirestoreError(
+            legacyErr,
+            OperationType.CREATE,
+            `users/${cred.user.uid}`
+          );
+        }
+      } else {
+        handleFirestoreError(
+          err,
+          OperationType.CREATE,
+          `users/${cred.user.uid}`
+        );
+      }
+    }
+
+    if (finalRole === 'teacher') {
+      await ensureTeacherRecordsAndRequest({
+        uid: profile.uid,
+        email: profile.email,
+        displayName: profile.displayName,
+        createdAt: now,
+        idToken,
+        verified,
+      });
+    }
   }
-  return profile;
+
+  if (!isAdmin && profile.role === 'teacher' && profile.verified !== true) {
+    if (!isNew) {
+      try {
+        await ensureTeacherRecordsAndRequest({
+          uid: profile.uid,
+          email: profile.email,
+          displayName: profile.displayName,
+          createdAt: profile.createdAt,
+          idToken,
+          verified: false,
+        });
+      } catch {
+        // Ignore if already sent
+      }
+    }
+    await signOut(auth);
+    throw new PendingTeacherVerificationError(profile.email, isNew);
+  }
+
+  return issueFirebaseJwtSession({
+    idToken,
+    projectId: firebaseConfig.projectId,
+    databaseId: firebaseConfig.firestoreDatabaseId,
+  });
 }
 
 export async function signOutUser(isDemo: boolean): Promise<void> {
-  clearDemoSession();
+  await clearJwtSession();
   if (!isDemo && isFirebaseConfigured && auth) {
     await signOut(auth);
   }
 }
 
 export function subscribeFirebaseAuth(
-  cb: (profile: UserProfile | null) => void
+  cb: (profile: UserProfile | null) => void,
+  onPendingTeacher?: (email: string) => void
 ): () => void {
   if (!isFirebaseConfigured || !auth || !db) {
     return () => {};
@@ -243,17 +676,33 @@ export function subscribeFirebaseAuth(
     }
     try {
       const snap = await getDoc(doc(db!, 'users', fbUser.uid));
-      if (snap.exists()) {
-        cb(snap.data() as UserProfile);
-      } else {
-        cb({
-          uid: fbUser.uid,
-          email: fbUser.email || '',
-          displayName: fbUser.displayName || 'ExamFlow User',
-          role: 'student',
-          createdAt: new Date().toISOString(),
-        });
+      const profile: UserProfile = snap.exists()
+        ? (snap.data() as UserProfile)
+        : {
+            uid: fbUser.uid,
+            email: fbUser.email || '',
+            displayName: fbUser.displayName || 'Web-tutor User',
+            role: 'student',
+            verified: true,
+            createdAt: new Date().toISOString(),
+          };
+      const isAdmin =
+        isAdminEmail(profile.email || fbUser.email) && fbUser.emailVerified;
+
+      if (!isAdmin && profile.role === 'teacher' && profile.verified !== true) {
+        await signOut(auth!);
+        onPendingTeacher?.(profile.email);
+        cb(null);
+        return;
       }
+
+      const idToken = await fbUser.getIdToken();
+      const jwtUser = await issueFirebaseJwtSession({
+        idToken,
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+      });
+      cb(jwtUser);
     } catch {
       cb(null);
     }
@@ -287,37 +736,127 @@ export async function saveExamTest(
   return updated;
 }
 
+function isMissingIndexError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  const message =
+    err instanceof Error
+      ? err.message
+      : String((err as { message?: unknown }).message ?? err);
+  return (
+    code === 'failed-precondition' ||
+    message.toLowerCase().includes('requires an index')
+  );
+}
+
+function extractConsoleIndexLink(err: unknown): string | null {
+  const message =
+    err instanceof Error
+      ? err.message
+      : String((err as { message?: unknown })?.message ?? err ?? '');
+  const match = /https:\/\/console\.firebase\.google\.com\S+/i.exec(message);
+  return match ? match[0] : null;
+}
+
+function compareDescTimestamp(a?: string, b?: string): number {
+  const ta = a ? Date.parse(a) : 0;
+  const tb = b ? Date.parse(b) : 0;
+  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+    return tb - ta;
+  }
+  return (b || '').localeCompare(a || '');
+}
+
+async function runIndexedQueryWithFallback<T>(
+  indexedQuery: Query<DocumentData>,
+  fallbackQuery: Query<DocumentData>,
+  sortDesc: (a: T, b: T) => number,
+  collectionPath: string,
+  returnNullOnPermissionDenied = false
+): Promise<T[] | null> {
+  try {
+    const snap = await getDocs(indexedQuery);
+    return snap.docs.map((d) => d.data() as T);
+  } catch (err) {
+    if (returnNullOnPermissionDenied && isPermissionDeniedError(err)) {
+      console.warn(
+        `[Firestore] Missing permissions for "${collectionPath}". Deploy firestore.rules to Firebase Console; using server fallback.`
+      );
+      return null;
+    }
+    if (isMissingIndexError(err)) {
+      const link = extractConsoleIndexLink(err);
+      console.warn(
+        link
+          ? `[Firestore] Composite index missing for "${collectionPath}". Using client-side sort. Create index: ${link}`
+          : `[Firestore] Composite index missing for "${collectionPath}". Using client-side sort.`
+      );
+      try {
+        const fallbackSnap = await getDocs(fallbackQuery);
+        return fallbackSnap.docs.map((d) => d.data() as T).sort(sortDesc);
+      } catch (fallbackErr) {
+        if (
+          returnNullOnPermissionDenied &&
+          isPermissionDeniedError(fallbackErr)
+        ) {
+          console.warn(
+            `[Firestore] Missing permissions for "${collectionPath}". Deploy firestore.rules to Firebase Console; using server fallback.`
+          );
+          return null;
+        }
+        handleFirestoreError(fallbackErr, OperationType.LIST, collectionPath);
+      }
+    }
+    handleFirestoreError(err, OperationType.LIST, collectionPath);
+  }
+}
+
 export async function listExamTests(
   user: UserProfile,
   useDemoMode: boolean
 ): Promise<ExamTest[]> {
   if (!useDemoMode && isFirebaseConfigured && db) {
-    try {
-      const q =
-        user.role === 'teacher'
-          ? query(
-              collection(db, 'tests'),
-              where('teacherId', '==', user.uid),
-              orderBy('createdAt', 'desc'),
-              limit(50)
-            )
-          : query(
-              collection(db, 'tests'),
-              where('published', '==', true),
-              orderBy('createdAt', 'desc'),
-              limit(50)
-            );
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => d.data() as ExamTest);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'tests');
-    }
+    const indexedQuery =
+      user.role === 'teacher'
+        ? query(
+            collection(db, 'tests'),
+            where('teacherId', '==', user.uid),
+            orderBy('createdAt', 'desc'),
+            limit(50)
+          )
+        : query(
+            collection(db, 'tests'),
+            where('published', '==', true),
+            orderBy('createdAt', 'desc'),
+            limit(50)
+          );
+    const fallbackQuery =
+      user.role === 'teacher'
+        ? query(
+            collection(db, 'tests'),
+            where('teacherId', '==', user.uid),
+            limit(50)
+          )
+        : query(
+            collection(db, 'tests'),
+            where('published', '==', true),
+            limit(50)
+          );
+    return (
+      (await runIndexedQueryWithFallback<ExamTest>(
+        indexedQuery,
+        fallbackQuery,
+        (a, b) => compareDescTimestamp(a.createdAt, b.createdAt),
+        'tests'
+      )) || []
+    );
   }
   const tests = readJson<ExamTest[]>(LS_TESTS_KEY, []);
-  if (user.role === 'student') {
-    return tests.filter((t) => t.published);
-  }
-  return tests;
+  const filtered =
+    user.role === 'student' ? tests.filter((t) => t.published) : tests;
+  return [...filtered].sort((a, b) =>
+    compareDescTimestamp(a.createdAt, b.createdAt)
+  );
 }
 
 export async function getExamTestById(
@@ -368,21 +907,30 @@ export async function listSubmissionsForTest(
   useDemoMode: boolean
 ): Promise<Submission[]> {
   if (!useDemoMode && isFirebaseConfigured && db) {
-    try {
-      const q = query(
-        collection(db, 'submissions'),
-        where('testId', '==', testId),
-        orderBy('submittedAt', 'desc'),
-        limit(100)
-      );
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => d.data() as Submission);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'submissions');
-    }
+    const indexedQuery = query(
+      collection(db, 'submissions'),
+      where('testId', '==', testId),
+      orderBy('submittedAt', 'desc'),
+      limit(100)
+    );
+    const fallbackQuery = query(
+      collection(db, 'submissions'),
+      where('testId', '==', testId),
+      limit(100)
+    );
+    return (
+      (await runIndexedQueryWithFallback<Submission>(
+        indexedQuery,
+        fallbackQuery,
+        (a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt),
+        'submissions'
+      )) || []
+    );
   }
   const list = readJson<Submission[]>(LS_SUBMISSIONS_KEY, []);
-  return list.filter((s) => s.testId === testId);
+  return list
+    .filter((s) => s.testId === testId)
+    .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
 }
 
 export async function listSubmissionsForStudent(
@@ -390,19 +938,338 @@ export async function listSubmissionsForStudent(
   useDemoMode: boolean
 ): Promise<Submission[]> {
   if (!useDemoMode && isFirebaseConfigured && db) {
-    try {
-      const q = query(
-        collection(db, 'submissions'),
-        where('studentId', '==', studentId),
-        orderBy('submittedAt', 'desc'),
-        limit(50)
-      );
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => d.data() as Submission);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'submissions');
-    }
+    const indexedQuery = query(
+      collection(db, 'submissions'),
+      where('studentId', '==', studentId),
+      orderBy('submittedAt', 'desc'),
+      limit(50)
+    );
+    const fallbackQuery = query(
+      collection(db, 'submissions'),
+      where('studentId', '==', studentId),
+      limit(50)
+    );
+    return (
+      (await runIndexedQueryWithFallback<Submission>(
+        indexedQuery,
+        fallbackQuery,
+        (a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt),
+        'submissions'
+      )) || []
+    );
   }
   const list = readJson<Submission[]>(LS_SUBMISSIONS_KEY, []);
-  return list.filter((s) => s.studentId === studentId);
+  return list
+    .filter((s) => s.studentId === studentId)
+    .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
+}
+
+export async function listTeacherAccounts(
+  useDemoMode: boolean
+): Promise<TeacherAccountRecord[]> {
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'teacher_accounts'), limit(100))
+      );
+      const records = snap.docs.map((d) => d.data() as TeacherAccountRecord);
+      if (records.length > 0) {
+        return records.sort((a, b) =>
+          compareDescTimestamp(a.createdAt, b.createdAt)
+        );
+      }
+      // Fallback: also inspect users collection with role == 'teacher'
+      const usersSnap = await getDocs(
+        query(
+          collection(db, 'users'),
+          where('role', '==', 'teacher'),
+          limit(100)
+        )
+      );
+      return usersSnap.docs
+        .map((d) => {
+          const u = d.data() as UserProfile;
+          return {
+            uid: u.uid,
+            email: u.email,
+            displayName: u.displayName,
+            verified: Boolean(u.verified),
+            createdAt: u.createdAt,
+          };
+        })
+        .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          '[Firestore] Missing permissions for "teacher_accounts". Deploy firestore.rules to Firebase Console; falling back to server list.'
+        );
+      } else {
+        handleFirestoreError(err, OperationType.LIST, 'teacher_accounts');
+      }
+    }
+  }
+
+  let serverTeachers: TeacherAccountRecord[] = [];
+  try {
+    const resp = await apiFetch('/api/admin/teachers', { method: 'GET' });
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        teachers?: TeacherAccountRecord[];
+      };
+      serverTeachers = data.teachers || [];
+    }
+  } catch {
+    // Fallback to local demo list
+  }
+  const localTeachers = readJson<TeacherAccountRecord[]>(
+    LS_TEACHER_ACCOUNTS_KEY,
+    []
+  );
+  const byUid = new Map<string, TeacherAccountRecord>();
+  for (const item of localTeachers) {
+    byUid.set(item.uid, item);
+  }
+  for (const item of serverTeachers) {
+    byUid.set(item.uid, item);
+  }
+  return Array.from(byUid.values()).sort((a, b) =>
+    compareDescTimestamp(a.createdAt, b.createdAt)
+  );
+}
+
+export async function setTeacherAccountVerified(
+  teacher: TeacherAccountRecord,
+  verified: boolean,
+  useDemoMode: boolean
+): Promise<TeacherAccountRecord> {
+  const now = new Date().toISOString();
+  const updated: TeacherAccountRecord = {
+    ...teacher,
+    verified,
+    updatedAt: now,
+    verifiedAt: verified ? now : undefined,
+    verifiedBy: verified ? ADMIN_EMAIL : undefined,
+  };
+
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    try {
+      const userSnap = await getDoc(doc(db, 'users', teacher.uid));
+      if (userSnap.exists()) {
+        await updateDoc(doc(db, 'users', teacher.uid), { verified });
+      }
+      await setDoc(doc(db, 'teacher_accounts', teacher.uid), updated);
+
+      const reqNotifRef = doc(db, 'notifications', `notif_req_${teacher.uid}`);
+      const reqNotifSnap = await getDoc(reqNotifRef);
+      if (reqNotifSnap.exists()) {
+        await updateDoc(reqNotifRef, {
+          status: verified ? 'approved' : 'rejected',
+          read: true,
+        });
+      }
+
+      const decisionId = `notif_dec_${teacher.uid}_${Date.now()}`;
+      await setDoc(doc(db, 'notifications', decisionId), {
+        id: decisionId,
+        recipientEmail: teacher.email,
+        recipientUid: teacher.uid,
+        type: verified ? 'teacher_verified' : 'teacher_rejected',
+        title: verified ? 'Teacher Account Verified' : 'Verification Pending',
+        message: verified
+          ? `Your Web-tutor teacher account was verified by ${ADMIN_EMAIL}.`
+          : `Teacher access is currently unverified (${ADMIN_EMAIL}).`,
+        targetUserId: teacher.uid,
+        targetUserName: teacher.displayName,
+        targetUserEmail: teacher.email,
+        status: verified ? 'approved' : 'rejected',
+        read: false,
+        createdAt: now,
+      });
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `teacher_accounts/${teacher.uid}`
+      );
+    }
+  }
+
+  // Always sync server state & optional decision email
+  try {
+    await apiFetch(
+      `/api/admin/teachers/${encodeURIComponent(teacher.uid)}/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          verified,
+          email: teacher.email,
+          displayName: teacher.displayName,
+        }),
+      }
+    );
+  } catch {
+    // Ignore if offline in demo
+  }
+
+  upsertDemoTeacherRecord(updated);
+  const users = readJson<Record<string, UserProfile>>(LS_USERS_KEY, {});
+  const key = teacher.email.toLowerCase();
+  if (users[key]) {
+    users[key] = { ...users[key], verified };
+    writeJson(LS_USERS_KEY, users);
+  }
+
+  const demoNotifs = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, []);
+  const updatedNotifs = demoNotifs.map((n) =>
+    n.type === 'teacher_verification_request' && n.targetUserId === teacher.uid
+      ? {
+          ...n,
+          status: (verified ? 'approved' : 'rejected') as 'approved' | 'rejected',
+          read: true,
+        }
+      : n
+  );
+  updatedNotifs.unshift({
+    id: `notif-dec-${teacher.uid}-${Date.now()}`,
+    recipientEmail: teacher.email,
+    recipientUid: teacher.uid,
+    type: verified ? 'teacher_verified' : 'teacher_rejected',
+    title: verified ? 'Teacher Account Verified' : 'Verification Pending',
+    message: verified
+      ? `Your Web-tutor teacher account was verified by ${ADMIN_EMAIL}.`
+      : `Teacher access is currently unverified (${ADMIN_EMAIL}).`,
+    targetUserId: teacher.uid,
+    targetUserName: teacher.displayName,
+    targetUserEmail: teacher.email,
+    status: verified ? 'approved' : 'rejected',
+    read: false,
+    createdAt: now,
+  });
+  writeJson(LS_NOTIFICATIONS_KEY, updatedNotifs);
+
+  return updated;
+}
+
+export async function listNotifications(
+  user: UserProfile,
+  useDemoMode: boolean
+): Promise<AppNotification[]> {
+  const isAdmin = isAdminUser(user);
+
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    if (isAdmin) {
+      const indexedQuery = query(
+        collection(db, 'notifications'),
+        where('recipientEmail', '==', ADMIN_EMAIL),
+        orderBy('createdAt', 'desc'),
+        limit(50)
+      );
+      const fallbackQuery = query(
+        collection(db, 'notifications'),
+        where('recipientEmail', '==', ADMIN_EMAIL),
+        limit(50)
+      );
+      const firestoreNotifs = await runIndexedQueryWithFallback<AppNotification>(
+        indexedQuery,
+        fallbackQuery,
+        (a, b) => compareDescTimestamp(a.createdAt, b.createdAt),
+        'notifications',
+        true
+      );
+      if (firestoreNotifs !== null) {
+        return firestoreNotifs;
+      }
+    } else {
+      const indexedQuery = query(
+        collection(db, 'notifications'),
+        where('recipientUid', '==', user.uid),
+        orderBy('createdAt', 'desc'),
+        limit(30)
+      );
+      const fallbackQuery = query(
+        collection(db, 'notifications'),
+        where('recipientUid', '==', user.uid),
+        limit(30)
+      );
+      const firestoreNotifs = await runIndexedQueryWithFallback<AppNotification>(
+        indexedQuery,
+        fallbackQuery,
+        (a, b) => compareDescTimestamp(a.createdAt, b.createdAt),
+        'notifications',
+        true
+      );
+      if (firestoreNotifs !== null) {
+        return firestoreNotifs;
+      }
+    }
+  }
+
+  let serverNotifs: AppNotification[] = [];
+  try {
+    const resp = await apiFetch('/api/notifications', { method: 'GET' });
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        notifications?: AppNotification[];
+      };
+      serverNotifs = data.notifications || [];
+    }
+  } catch {
+    // Fallback to local demo list
+  }
+
+  const localNotifs = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, []);
+  const byId = new Map<string, AppNotification>();
+  for (const n of localNotifs) {
+    const match = isAdmin
+      ? n.recipientEmail.toLowerCase() === ADMIN_EMAIL
+      : n.recipientUid === user.uid ||
+        n.recipientEmail.toLowerCase() === user.email.toLowerCase();
+    if (match) byId.set(n.id, n);
+  }
+  for (const n of serverNotifs) {
+    byId.set(n.id, n);
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    compareDescTimestamp(a.createdAt, b.createdAt)
+  );
+}
+
+export async function markNotificationAsRead(
+  notificationId: string,
+  useDemoMode: boolean
+): Promise<void> {
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    try {
+      await updateDoc(doc(db, 'notifications', notificationId), { read: true });
+      return;
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          '[Firestore] Missing permissions to mark notification read in Firestore; updating server state.'
+        );
+      } else {
+        handleFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `notifications/${notificationId}`
+        );
+      }
+    }
+  }
+
+  try {
+    await apiFetch(
+      `/api/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: 'PATCH' }
+    );
+  } catch {
+    // Ignore
+  }
+
+  const list = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, []);
+  const updated = list.map((n) =>
+    n.id === notificationId ? { ...n, read: true } : n
+  );
+  writeJson(LS_NOTIFICATIONS_KEY, updated);
 }

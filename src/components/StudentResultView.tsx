@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   HelpCircle,
+  Shield,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -18,15 +19,15 @@ interface StudentResultViewProps {
 }
 
 const TYPE_LABEL: Record<QuestionType, string> = {
-  mcq: 'Multiple Choice',
-  cloze_mcq: 'Cloze MCQ',
-  tfng: 'True / False / Not Given',
-  ynng: 'Yes / No / Not Given',
-  matching_headings: 'Matching Headings',
+  mcq: 'MCQ',
+  cloze_mcq: 'Cloze',
+  tfng: 'TFNG',
+  ynng: 'YNNG',
+  matching_headings: 'Matching',
   gap_fill: 'Gap-Fill',
-  form_table: 'Form / Table Completion',
-  map_labeling: 'Map / Diagram Labeling',
-  sentence_rewrite: 'Sentence Rewriting',
+  form_table: 'Form / Table',
+  map_labeling: 'Map Label',
+  sentence_rewrite: 'Rewrite',
 };
 
 export const StudentResultView: React.FC<StudentResultViewProps> = ({
@@ -40,7 +41,6 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
     submission.ieltsHalfBandRounding
   );
 
-  // Breakdown by question type
   const breakdownMap = new Map<
     QuestionType,
     { earned: number; max: number; count: number }
@@ -59,42 +59,38 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      {/* Unlocked Audio Review Bar if enabled */}
+    <div className="min-h-screen bg-[#DEDBD2]">
       {canReveal && test && test.audioTracks.length > 0 ? (
         <AudioPlayerBar
           track={test.audioTracks[0]}
-          sectionTitle="Review Audio"
+          sectionTitle="Review"
           mode="practice"
           isReviewUnlocked={true}
         />
       ) : null}
 
-      <div className="max-w-[1040px] mx-auto px-6 py-8 space-y-8">
+      <div className="max-w-[1040px] mx-auto px-6 py-8 space-y-6">
         <div className="flex items-center justify-between gap-4">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Dashboard
+            Back
           </button>
-          <span className="text-xs text-slate-500 font-mono tabular-nums">
-            Submitted {new Date(submission.submittedAt).toLocaleString()}
+          <span className="text-xs text-[#4A5759] font-mono tabular-nums">
+            {new Date(submission.submittedAt).toLocaleString()}
           </span>
         </div>
 
-        {/* Score Summary Card */}
-        <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+        {/* Score Summary */}
+        <section className="bg-white border border-[#DEDBD2] rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="text-xs font-semibold text-indigo-600">
-              Assessment Result
-            </div>
-            <h1 className="text-2xl font-bold text-slate-900">
+            <h1 className="text-2xl font-bold text-[#4A5759]">
               {submission.testTitle}
             </h1>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-[#4A5759]">
               <span>{submission.studentName}</span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 font-mono tabular-nums">
@@ -102,13 +98,24 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
                 {formatDuration(submission.elapsedSeconds)}
               </span>
               <span aria-hidden="true">·</span>
+              <span
+                className={`inline-flex items-center gap-1 font-mono tabular-nums px-2 py-0.5 rounded ${
+                  (submission.violationCount ?? 0) > 0
+                    ? 'bg-[#EDAFB8] text-[#4A5759] font-semibold'
+                    : 'bg-[#F7E1D7] text-[#4A5759]'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" />
+                {submission.violationCount ?? 0} violations
+              </span>
+              <span aria-hidden="true">·</span>
               {submission.gradingStatus === 'pending_review' ? (
-                <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8]/60 font-semibold text-[#4A5759]">
                   <HelpCircle className="w-3.5 h-3.5" />
-                  Pending Teacher Review
+                  Pending Review
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#B0C4B1] font-semibold text-[#4A5759]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Graded
                 </span>
@@ -116,44 +123,40 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
             </div>
           </div>
 
-          <div className="bg-slate-50 border border-slate-200 rounded-xl px-6 py-4 text-right shrink-0">
-            <div className="text-xs font-medium text-slate-500">
-              Scaled Score
-            </div>
-            <div className="text-3xl font-bold font-mono tabular-nums text-indigo-700 mt-0.5">
+          <div className="bg-[#F7E1D7] border border-[#DEDBD2] rounded-xl px-6 py-4 text-right shrink-0">
+            <div className="text-xs font-semibold text-[#4A5759]">Score</div>
+            <div className="text-3xl font-bold font-mono tabular-nums text-[#4A5759] mt-0.5">
               {formattedScaled} / {submission.maxScale}
             </div>
-            <div className="text-xs font-mono tabular-nums text-slate-600 mt-1">
-              {submission.rawScore} / {submission.totalPoints} raw points
+            <div className="text-xs font-mono tabular-nums text-[#4A5759]/80 mt-1">
+              {submission.rawScore}/{submission.totalPoints} raw
             </div>
           </div>
         </section>
 
-        {/* Breakdown by Question Type */}
-        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <h2 className="text-base font-bold text-slate-900">
-            Performance by Question Type
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {/* Breakdown */}
+        <section className="bg-white border border-[#DEDBD2] rounded-xl p-5 space-y-3">
+          <h2 className="text-sm font-bold text-[#4A5759]">Breakdown</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {Array.from(breakdownMap.entries()).map(([type, stat]) => {
               const pct =
                 stat.max > 0 ? Math.round((stat.earned / stat.max) * 100) : 0;
               return (
                 <div
                   key={type}
-                  className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2"
+                  className="p-3.5 bg-[#F7E1D7]/55 border border-[#DEDBD2] rounded-xl space-y-2"
                 >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-800">
+                    <span className="font-semibold text-[#4A5759]">
                       {TYPE_LABEL[type]}
                     </span>
-                    <span className="font-mono tabular-nums font-bold text-slate-900">
+                    <span className="font-mono tabular-nums font-bold text-[#4A5759]">
                       {stat.earned}/{stat.max}
                     </span>
                   </div>
-                  <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                  <div className="w-full h-1.5 bg-[#DEDBD2] rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-indigo-600"
+                      className="h-full bg-[#B0C4B1]"
                       style={{ width: `${pct}%` }}
                     />
                   </div>
@@ -163,84 +166,79 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
           </div>
         </section>
 
-        {/* Question-by-Question Review */}
+        {/* Review */}
         {canReveal ? (
-          <section className="space-y-4">
-            <h2 className="text-base font-bold text-slate-900">
-              Question-by-Question Review
-            </h2>
+          <section className="space-y-3">
+            <h2 className="text-sm font-bold text-[#4A5759]">Review</h2>
             {submission.results.map((res, idx) => (
               <div
                 key={`${res.questionId}-${idx}`}
-                className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+                className="bg-white border border-[#DEDBD2] rounded-xl p-5 space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs text-slate-500">
-                    <span className="font-mono font-bold text-slate-900">
+                  <div className="text-xs text-[#4A5759]/75">
+                    <span className="font-mono font-bold text-[#4A5759]">
                       {res.label}
                     </span>{' '}
                     · <span>{TYPE_LABEL[res.questionType]}</span>
                   </div>
                   <div className="flex items-center gap-2 text-xs font-semibold">
                     {res.status === 'correct' ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-700">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#B0C4B1] text-[#4A5759]">
                         <CheckCircle2 className="w-4 h-4" />
-                        Correct ({res.earnedPoints}/{res.maxPoints})
+                        {res.earnedPoints}/{res.maxPoints}
                       </span>
                     ) : res.status === 'ai_verified' ? (
-                      <span className="inline-flex items-center gap-1 text-indigo-700">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#B0C4B1] text-[#4A5759]">
                         <Sparkles className="w-4 h-4" />
                         AI Verified ({res.earnedPoints}/{res.maxPoints})
                       </span>
                     ) : res.status === 'pending' ? (
-                      <span className="inline-flex items-center gap-1 text-amber-700">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F7E1D7] border border-[#EDAFB8] text-[#4A5759]">
                         <HelpCircle className="w-4 h-4" />
-                        Pending Review
+                        Pending
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 text-red-700">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8] text-[#4A5759]">
                         <XCircle className="w-4 h-4" />
-                        Incorrect (0/{res.maxPoints})
+                        0/{res.maxPoints}
                       </span>
                     )}
                   </div>
                 </div>
 
-                <p className="text-sm font-medium text-slate-900">
+                <p className="text-sm font-medium text-[#4A5759]">
                   {res.prompt}
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-                    <div className="text-slate-500 font-semibold mb-1">
-                      Your Answer
+                  <div className="p-3 bg-[#DEDBD2]/35 border border-[#DEDBD2] rounded-lg">
+                    <div className="text-[#4A5759]/70 font-semibold mb-1">
+                      Yours
                     </div>
-                    <div className="text-slate-900 font-medium">
-                      {res.studentAnswer || '(No answer entered)'}
+                    <div className="text-[#4A5759] font-medium">
+                      {res.studentAnswer || '—'}
                     </div>
                   </div>
-                  <div className="p-3 bg-emerald-50/50 border border-emerald-200 rounded-lg">
-                    <div className="text-emerald-800 font-semibold mb-1">
-                      Accepted Answer Key
+                  <div className="p-3 bg-[#B0C4B1]/35 border border-[#B0C4B1] rounded-lg">
+                    <div className="text-[#4A5759]/80 font-semibold mb-1">
+                      Key
                     </div>
-                    <div className="text-emerald-950 font-mono">
-                      {res.expectedAnswer || 'Manual teacher grading'}
+                    <div className="text-[#4A5759] font-mono">
+                      {res.expectedAnswer || 'Manual'}
                     </div>
                   </div>
                 </div>
 
                 {res.aiFeedback ? (
-                  <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-lg text-xs text-indigo-950">
-                    <span className="font-semibold">AI Verification Note:</span>{' '}
+                  <div className="p-3 bg-[#F7E1D7] border border-[#DEDBD2] rounded-lg text-xs text-[#4A5759]">
+                    <span className="font-semibold">AI Note:</span>{' '}
                     {res.aiFeedback}
                   </div>
                 ) : null}
 
                 {res.explanation ? (
-                  <div className="text-xs text-slate-600">
-                    <span className="font-semibold text-slate-800">
-                      Explanation:
-                    </span>{' '}
+                  <div className="text-xs text-[#4A5759]/80">
                     {res.explanation}
                   </div>
                 ) : null}
@@ -248,9 +246,8 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
             ))}
           </section>
         ) : (
-          <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-600">
-            Your teacher has chosen to hide detailed answer keys and
-            explanations after submission.
+          <div className="bg-white border border-[#DEDBD2] rounded-xl p-5 text-xs text-[#4A5759]">
+            Answer review hidden.
           </div>
         )}
       </div>

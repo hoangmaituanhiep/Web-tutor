@@ -28,6 +28,11 @@ export function createDemoTests(): ExamTest[] {
     listeningMode: 'practice',
     revealAnswersOnSubmit: true,
     hasAnswerKey: true,
+    screenMonitor: {
+      enabled: false,
+      requireFullscreen: false,
+      maxViolations: 3,
+    },
     audioTracks: [
       {
         id: 'track-part-1',
@@ -230,6 +235,11 @@ export function createDemoTests(): ExamTest[] {
     listeningMode: 'practice',
     revealAnswersOnSubmit: true,
     hasAnswerKey: true,
+    screenMonitor: {
+      enabled: true,
+      requireFullscreen: false,
+      maxViolations: 3,
+    },
     audioTracks: [],
     images: [],
     sections: [
@@ -414,6 +424,14 @@ export function createDemoSubmissions(): Submission[] {
       ieltsHalfBandRounding: false,
       gradingStatus: 'pending_review',
       elapsedSeconds: 412,
+      violationCount: 1,
+      violations: [
+        {
+          type: 'tab_switch',
+          timestamp: new Date('2026-12-05T14:18:10Z').toISOString(),
+          awayMs: 2400,
+        },
+      ],
       submittedAt: new Date('2026-12-05T14:22:00Z').toISOString(),
     },
   ];

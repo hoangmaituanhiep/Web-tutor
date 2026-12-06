@@ -4,23 +4,29 @@
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #DEDBD2;
+  --color-ink: #4A5759;
+  --color-sage: #B0C4B1;
+  --color-blush: #EDAFB8;
+  --color-peach: #F7E1D7;
 }
 
 @layer base {
   :root {
     color-scheme: light;
-    --bg-canvas: #f8fafc;
-    --bg-surface: #ffffff;
-    --border-hairline: #e2e8f0;
-    --ink-primary: #0f172a;
-    --ink-secondary: #475569;
-    --accent-indigo: #4f46e5;
+    --bg-canvas: #DEDBD2;
+    --color-primary: #4A5759;
+    --color-secondary: #B0C4B1;
+    --color-accent-pink: #EDAFB8;
+    --color-accent-peach: #F7E1D7;
+    --bg-surface: #FFFFFF;
   }
 
   html,
   body {
     background-color: var(--bg-canvas);
-    color: var(--ink-primary);
+    color: var(--color-primary);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -31,6 +37,7 @@
   h3,
   h4 {
     font-family: var(--font-display);
+    color: var(--color-primary);
     text-wrap: balance;
   }
 }
@@ -40,8 +47,8 @@
 }
 
 .passage-highlight {
-  background-color: #fef08a;
-  color: #0f172a;
+  background-color: rgba(237, 175, 184, 0.45);
+  color: #4A5759;
   border-radius: 2px;
   padding: 0 2px;
 }

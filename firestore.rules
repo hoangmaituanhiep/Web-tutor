@@ -9,6 +9,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'hoangmaituanhiep@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -21,13 +27,44 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isVerifiedTeacher() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verified == true;
+    }
+
     function isValidUser(data) {
-      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt'])
-        && data.uid == request.auth.uid
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'verified', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'verified', 'createdAt'])
+        && data.uid is string && data.uid.size() <= 128
         && data.email is string && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() <= 120
         && data.role in ['teacher', 'student']
+        && data.verified is bool
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidTeacherAccount(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'verified', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'verified', 'createdAt', 'updatedAt', 'verifiedAt', 'verifiedBy'])
+        && data.uid is string && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.verified is bool
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'recipientEmail', 'type', 'title', 'message', 'status', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientEmail', 'recipientUid', 'type', 'title', 'message', 'targetUserId', 'targetUserName', 'targetUserEmail', 'status', 'read', 'createdAt'])
+        && data.id is string && data.id.size() <= 128
+        && data.recipientEmail is string && data.recipientEmail.size() <= 254
+        && data.type in ['teacher_verification_request', 'teacher_verified', 'teacher_rejected', 'info']
+        && data.title is string && data.title.size() <= 160
+        && data.message is string && data.message.size() <= 500
+        && data.status in ['pending', 'approved', 'rejected', 'info']
+        && data.read is bool
         && data.createdAt is string && data.createdAt.size() <= 64;
     }
 
@@ -39,31 +76,93 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
         && data.category in ['General English', 'IELTS Reading', 'IELTS Listening', 'Mixed']
         && data.published is bool
+        && (!data.keys().hasAny(['screenMonitor']) || data.screenMonitor is map)
         && data.sections is list && data.sections.size() <= 30;
     }
 
     function isValidSubmission(data) {
-      return data.keys().hasAll(['id', 'testId', 'testTitle', 'studentId', 'studentName', 'studentEmail', 'answers', 'flaggedIds', 'highlights', 'results', 'rawScore', 'totalPoints', 'scaledScore', 'maxScale', 'ieltsHalfBandRounding', 'gradingStatus', 'elapsedSeconds', 'submittedAt'])
+      return data.keys().hasAll(['id', 'testId', 'testTitle', 'studentId', 'studentName', 'studentEmail', 'answers', 'flaggedIds', 'highlights', 'results', 'rawScore', 'totalPoints', 'scaledScore', 'maxScale', 'ieltsHalfBandRounding', 'gradingStatus', 'elapsedSeconds', 'violationCount', 'violations', 'submittedAt'])
         && data.id is string && data.id.size() <= 128
         && data.testId is string && data.testId.size() <= 128
         && data.studentId is string && data.studentId.size() <= 128
         && data.studentName is string && data.studentName.size() <= 120
         && data.studentEmail is string && data.studentEmail.size() <= 254
+        && data.violationCount is int && data.violationCount >= 0
+        && data.violations is list
         && data.gradingStatus in ['graded', 'pending_review'];
     }
 
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
-      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isValidUser(incoming());
-      allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isValidUser(incoming()) && incoming().uid == existing().uid && incoming().role == existing().role;
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidUser(incoming()) && incoming().uid == request.auth.uid
+        && (
+          isAdmin()
+          || (incoming().role == 'student' && incoming().verified == true)
+          || (incoming().role == 'teacher' && incoming().verified == false)
+        );
+      allow update: if isSignedIn() && isValidId(userId) && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && (
+          isAdmin()
+          || (request.auth.uid == userId && incoming().verified == existing().verified)
+        );
+    }
+
+    match /teacher_accounts/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidTeacherAccount(incoming()) && incoming().uid == request.auth.uid
+        && (isAdmin() || incoming().verified == false);
+      allow update: if isAdmin() && isValidId(userId)
+        && isValidTeacherAccount(incoming()) && incoming().uid == existing().uid;
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (
+        isAdmin()
+        || (request.auth.token.email_verified == true && existing().recipientEmail == request.auth.token.email)
+        || existing().recipientUid == request.auth.uid
+        || existing().targetUserId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin()
+        || (request.auth.token.email_verified == true && existing().recipientEmail == request.auth.token.email)
+        || existing().recipientUid == request.auth.uid
+        || existing().targetUserId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) && (
+        isAdmin()
+        || (
+          incoming().type == 'teacher_verification_request'
+          && incoming().recipientEmail == 'hoangmaituanhiep@gmail.com'
+          && incoming().targetUserId == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().read == false
+        )
+      );
+      allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) && (
+        isAdmin()
+        || (
+          (existing().recipientUid == request.auth.uid || existing().targetUserId == request.auth.uid)
+          && incoming().recipientEmail == existing().recipientEmail
+          && incoming().type == existing().type
+          && incoming().status == existing().status
+        )
+      );
+      allow delete: if isAdmin();
     }
 
     match /tests/{testId} {
-      allow get: if isSignedIn() && isValidId(testId) && (existing().published == true || existing().teacherId == request.auth.uid);
-      allow list: if isSignedIn() && (existing().published == true || existing().teacherId == request.auth.uid);
-      allow create: if isSignedIn() && isValidId(testId) && isValidTest(incoming());
-      allow update: if isSignedIn() && isValidId(testId) && existing().teacherId == request.auth.uid && isValidTest(incoming()) && incoming().teacherId == existing().teacherId;
-      allow delete: if isSignedIn() && isValidId(testId) && existing().teacherId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(testId) && (existing().published == true || existing().teacherId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().published == true || existing().teacherId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(testId) && (isVerifiedTeacher() || isAdmin()) && isValidTest(incoming());
+      allow update: if isSignedIn() && isValidId(testId) && (isVerifiedTeacher() || isAdmin()) && existing().teacherId == request.auth.uid && isValidTest(incoming()) && incoming().teacherId == existing().teacherId;
+      allow delete: if isSignedIn() && isValidId(testId) && (isVerifiedTeacher() || isAdmin()) && existing().teacherId == request.auth.uid;
     }
 
     match /submissions/{submissionId} {

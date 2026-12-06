@@ -1,3 +1,5 @@
+export const ADMIN_EMAIL = 'hoangmaituanhiep@gmail.com';
+
 export type UserRole = 'teacher' | 'student';
 
 export interface UserProfile {
@@ -5,7 +7,41 @@ export interface UserProfile {
   email: string;
   displayName: string;
   role: UserRole;
+  verified: boolean;
+  isAdmin?: boolean;
   isDemo?: boolean;
+  createdAt: string;
+}
+
+export interface TeacherAccountRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  verified: boolean;
+  createdAt: string;
+  updatedAt?: string;
+  verifiedAt?: string;
+  verifiedBy?: string;
+}
+
+export type NotificationType =
+  | 'teacher_verification_request'
+  | 'teacher_verified'
+  | 'teacher_rejected'
+  | 'info';
+
+export interface AppNotification {
+  id: string;
+  recipientEmail: string;
+  recipientUid?: string;
+  type: NotificationType;
+  title: string;
+  message: string;
+  targetUserId?: string;
+  targetUserName?: string;
+  targetUserEmail?: string;
+  status: 'pending' | 'approved' | 'rejected' | 'info';
+  read: boolean;
   createdAt: string;
 }
 
@@ -92,6 +128,12 @@ export interface DiagramImage {
   mimeType: string;
 }
 
+export interface ScreenMonitorConfig {
+  enabled: boolean;
+  requireFullscreen: boolean;
+  maxViolations: number;
+}
+
 export interface ExamTest {
   id: string;
   teacherId: string;
@@ -104,6 +146,9 @@ export interface ExamTest {
   listeningMode: ListeningMode;
   revealAnswersOnSubmit: boolean;
   hasAnswerKey: boolean;
+  screenMonitor: ScreenMonitorConfig;
+  parsedLocallyZeroQuota?: boolean;
+  rawSourceText?: string;
   audioTracks: AudioTrack[];
   images: DiagramImage[];
   sections: ExamSection[];
@@ -133,6 +178,19 @@ export interface PassageHighlight {
   quote: string;
 }
 
+export type ViolationType =
+  | 'tab_switch'
+  | 'window_blur'
+  | 'fullscreen_exit'
+  | 'copy_paste'
+  | 'context_menu';
+
+export interface ProctoringViolation {
+  type: ViolationType;
+  timestamp: string;
+  awayMs: number;
+}
+
 export interface Submission {
   id: string;
   testId: string;
@@ -151,5 +209,7 @@ export interface Submission {
   ieltsHalfBandRounding: boolean;
   gradingStatus: 'graded' | 'pending_review';
   elapsedSeconds: number;
+  violationCount: number;
+  violations: ProctoringViolation[];
   submittedAt: string;
 }

@@ -1,28 +1,25 @@
 import React, { useState } from 'react';
-import {
-  BookOpenCheck,
-  GraduationCap,
-  Headphones,
-  ShieldCheck,
-  UserCheck,
-} from 'lucide-react';
+import { Clock, GraduationCap, ShieldCheck, UserCheck } from 'lucide-react';
 import { isFirebaseConfigured } from '../firebaseConfig';
 import {
   demoSignUpOrSignInEmail,
+  PendingTeacherVerificationError,
   signInDemoAccount,
   signInWithFirebaseEmail,
   signInWithFirebaseGoogle,
   signUpWithFirebaseEmail,
 } from '../services/dataStore';
-import type { UserProfile, UserRole } from '../types/exam';
+import { ADMIN_EMAIL, type UserProfile, type UserRole } from '../types/exam';
 
 interface AuthScreenProps {
   pendingTestTitle?: string | null;
+  initialPendingEmail?: string | null;
   onAuthenticated: (profile: UserProfile, isDemoMode: boolean) => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   pendingTestTitle,
+  initialPendingEmail = null,
   onAuthenticated,
 }) => {
   const [demoMode, setDemoMode] = useState<boolean>(!isFirebaseConfigured);
@@ -35,25 +32,42 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingNotice, setPendingNotice] = useState<{
+    email: string;
+    justCreated: boolean;
+  } | null>(
+    initialPendingEmail
+      ? { email: initialPendingEmail, justCreated: false }
+      : null
+  );
 
-  const handleDemoQuickStart = (selectedRole: UserRole) => {
+  const handleDemoQuickStart = async (selectedRole: UserRole | 'admin') => {
     setError(null);
-    const profile = signInDemoAccount(selectedRole);
-    onAuthenticated(profile, true);
+    setPendingNotice(null);
+    setLoading(true);
+    try {
+      const profile = await signInDemoAccount(selectedRole);
+      onAuthenticated(profile, true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign-in failed.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setPendingNotice(null);
     if (!email.trim() || !password.trim()) {
-      setError('Please enter both email and password.');
+      setError('Email and password required.');
       return;
     }
 
     setLoading(true);
     try {
       if (demoMode) {
-        const profile = demoSignUpOrSignInEmail(
+        const profile = await demoSignUpOrSignInEmail(
           email,
           password,
           role,
@@ -63,9 +77,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         onAuthenticated(profile, true);
       } else {
         if (!isFirebaseConfigured) {
-          throw new Error(
-            'Firebase keys are placeholders in src/firebaseConfig.ts. Enable Demo Mode above or add your Firebase config.'
-          );
+          throw new Error('Firebase not configured. Enable Demo Mode.');
         }
         const profile =
           authTab === 'signup'
@@ -74,7 +86,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         onAuthenticated(profile, false);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      if (err instanceof PendingTeacherVerificationError) {
+        setPendingNotice({ email: err.email, justCreated: err.justCreated });
+        setAuthTab('signin');
+      } else {
+        setError(err instanceof Error ? err.message : 'Sign-in failed.');
+      }
     } finally {
       setLoading(false);
     }
@@ -82,14 +99,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleGoogleSignIn = async () => {
     setError(null);
+    setPendingNotice(null);
     if (demoMode) {
-      handleDemoQuickStart(role);
+      await handleDemoQuickStart(role);
       return;
     }
     if (!isFirebaseConfigured) {
-      setError(
-        'Firebase keys are placeholders in src/firebaseConfig.ts. Enable Demo Mode above or add your Firebase config.'
-      );
+      setError('Firebase not configured. Enable Demo Mode.');
       return;
     }
     setLoading(true);
@@ -97,142 +113,85 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const profile = await signInWithFirebaseGoogle(role);
       onAuthenticated(profile, false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Google Sign-In failed.'
-      );
+      if (err instanceof PendingTeacherVerificationError) {
+        setPendingNotice({ email: err.email, justCreated: err.justCreated });
+      } else {
+        setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      }
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      <header className="bg-white border-b border-slate-200 px-6 h-16 flex items-center justify-between">
-        <span className="text-xl font-bold tracking-tight text-slate-900">
-          ExamFlow
-        </span>
-        <div className="flex items-center gap-3">
-          <span className="text-xs text-slate-500 hidden sm:inline">
-            {isFirebaseConfigured
-              ? 'Firebase Connected'
-              : 'Preview Mode Ready'}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setDemoMode((v) => !v);
-              setError(null);
-            }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-              demoMode
-                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
-            }`}
-          >
-            Demo Mode: {demoMode ? 'ON' : 'OFF'}
-          </button>
-        </div>
+    <div className="min-h-screen bg-[#DEDBD2] flex flex-col">
+      <header className="bg-[#4A5759] text-white px-6 h-16 flex items-center justify-between">
+        <span className="text-xl font-bold tracking-tight">Web-tutor</span>
+        <button
+          type="button"
+          onClick={() => {
+            setDemoMode((v) => !v);
+            setError(null);
+            setPendingNotice(null);
+          }}
+          className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+            demoMode
+              ? 'bg-[#B0C4B1] text-[#4A5759] border-[#B0C4B1]'
+              : 'bg-transparent text-[#F7E1D7] border-[#DEDBD2]/60 hover:border-white'
+          }`}
+        >
+          Demo Mode: {demoMode ? 'ON' : 'OFF'}
+        </button>
       </header>
 
-      <main className="flex-1 max-w-[1160px] w-full mx-auto px-6 py-12 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-        {/* Left Editorial Context */}
-        <div className="lg:col-span-6 space-y-6">
+      <main className="flex-1 flex items-center justify-center px-6 py-12">
+        <div className="w-full max-w-md space-y-4">
           {pendingTestTitle ? (
-            <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 text-sm text-indigo-950">
-              <div className="font-semibold">Shared Exam Invitation</div>
-              <p className="text-indigo-800 mt-1">
-                Sign in as a student (or launch Demo Student) to start{' '}
-                <span className="font-semibold">{pendingTestTitle}</span>.
+            <div className="bg-[#F7E1D7] border border-[#EDAFB8] rounded-xl px-4 py-3 text-xs text-[#4A5759] font-semibold">
+              Exam Link: {pendingTestTitle}
+            </div>
+          ) : null}
+
+          {pendingNotice ? (
+            <div className="bg-[#F7E1D7] border border-[#EDAFB8] rounded-xl p-4 space-y-1.5 text-[#4A5759]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold">
+                  <Clock className="w-4 h-4" />
+                  Verification Pending
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#EDAFB8]/70 text-[11px] font-bold">
+                  verified: false
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed">
+                {pendingNotice.justCreated
+                  ? `Request sent to ${ADMIN_EMAIL} for ${pendingNotice.email}.`
+                  : `Awaiting approval from ${ADMIN_EMAIL} for ${pendingNotice.email}.`}
               </p>
             </div>
           ) : null}
 
-          <div className="space-y-3">
-            <p className="text-xs font-semibold tracking-wide text-indigo-600">
-              Interactive Assessment Studio
-            </p>
-            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight">
-              Turn exam papers and audio tracks into auto-graded online tests.
-            </h1>
-            <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-              Upload IELTS Reading passages, Listening tables, Cloze tests, or
-              Sentence Rewrites. ExamFlow extracts structured questions, enforces
-              authentic listening rules, and computes scaled scores automatically.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <BookOpenCheck className="w-4 h-4 text-indigo-600" />
-                <span>Split-Screen Reading</span>
-              </div>
-              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                Passage highlighter on the left paired with TFNG, Matching
-                Headings, Cloze, and Gap-Fill on the right.
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <Headphones className="w-4 h-4 text-indigo-600" />
-                <span>Strict &amp; Practice Audio</span>
-              </div>
-              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                Sticky pinned audio controls with single-pass Exam Mode or
-                variable-speed Practice Mode.
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <GraduationCap className="w-4 h-4 text-indigo-600" />
-                <span>IELTS Half-Band Scaling</span>
-              </div>
-              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                Custom maximum scales (9.0, 10, 100) with optional 0.5 rounding
-                and slash-variant answer keys.
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                <span>On-Demand AI Verify</span>
-              </div>
-              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                Teachers verify Sentence Rewriting equivalents with one click
-                during submission review and export CSVs.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Sign-In Card */}
-        <div className="lg:col-span-6">
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 max-w-md mx-auto">
-            <div className="flex items-center justify-between gap-4 pb-5 border-b border-slate-200">
+          <div className="bg-white border border-[#DEDBD2] rounded-2xl p-6 sm:p-8 space-y-5">
+            <div className="flex items-center justify-between gap-4 pb-4 border-b border-[#DEDBD2]">
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  {authTab === 'signin' ? 'Sign in to ExamFlow' : 'Create account'}
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {demoMode
-                    ? 'Local Demo Mode active (browser storage + IndexedDB audio)'
-                    : 'Firebase Authentication active'}
+                <h1 className="text-xl font-bold text-[#4A5759]">
+                  {authTab === 'signin' ? 'Web-tutor Sign In' : 'Create Account'}
+                </h1>
+                <p className="text-xs text-[#4A5759]/75 mt-0.5">
+                  {demoMode ? 'Local Demo · JWT' : 'Firebase · JWT'}
                 </p>
               </div>
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+              <div className="flex items-center gap-1 p-1 bg-[#DEDBD2] rounded-lg shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     setAuthTab('signin');
                     setError(null);
                   }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     authTab === 'signin'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-[#4A5759] text-white'
+                      : 'text-[#4A5759] hover:bg-[#F7E1D7]'
                   }`}
                 >
                   Sign In
@@ -243,10 +202,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     setAuthTab('signup');
                     setError(null);
                   }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     authTab === 'signup'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-[#4A5759] text-white'
+                      : 'text-[#4A5759] hover:bg-[#F7E1D7]'
                   }`}
                 >
                   Register
@@ -255,45 +214,50 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
 
             {demoMode ? (
-              <div className="mt-5 pb-5 border-b border-slate-200 space-y-2.5">
-                <div className="text-xs font-semibold text-slate-700">
-                  Instant Demo Access
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleDemoQuickStart('teacher')}
-                    className="flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <UserCheck className="w-3.5 h-3.5" />
-                    Demo Teacher
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDemoQuickStart('student')}
-                    className="flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <GraduationCap className="w-3.5 h-3.5" />
-                    Demo Student
-                  </button>
-                </div>
+              <div className="grid grid-cols-3 gap-2 pb-4 border-b border-[#DEDBD2]">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleDemoQuickStart('teacher')}
+                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  Teacher
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleDemoQuickStart('student')}
+                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  Student
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleDemoQuickStart('admin')}
+                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#4A5759] bg-[#F7E1D7] hover:bg-[#EDAFB8]/60 border border-[#DEDBD2] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Admin
+                </button>
               </div>
             ) : null}
 
-            <form onSubmit={handleEmailSubmit} className="mt-5 space-y-4">
-              {/* Role selector */}
+            <form onSubmit={handleEmailSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Account Role
+                <label className="block text-xs font-semibold text-[#4A5759] mb-1.5">
+                  Role
                 </label>
-                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+                <div className="grid grid-cols-2 gap-2 p-1 bg-[#DEDBD2] rounded-lg">
                   <button
                     type="button"
                     onClick={() => setRole('teacher')}
                     className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                       role === 'teacher'
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-[#4A5759] text-white'
+                        : 'text-[#4A5759] hover:bg-[#F7E1D7]'
                     }`}
                   >
                     Teacher
@@ -303,8 +267,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     onClick={() => setRole('student')}
                     className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                       role === 'student'
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-[#4A5759] text-white'
+                        : 'text-[#4A5759] hover:bg-[#F7E1D7]'
                     }`}
                   >
                     Student
@@ -314,47 +278,47 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               {authTab === 'signup' ? (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Full Name
+                  <label className="block text-xs font-semibold text-[#4A5759] mb-1">
+                    Name
                   </label>
                   <input
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="e.g., Maya Lin"
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
+                    placeholder="Full name"
+                    className="w-full px-3.5 py-2.5 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/50 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                   />
                 </div>
               ) : null}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email Address
+                <label className="block text-xs font-semibold text-[#4A5759] mb-1">
+                  Email
                 </label>
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@school.edu"
-                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
+                  className="w-full px-3.5 py-2.5 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/50 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-[#4A5759] mb-1">
                   Password
                 </label>
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter password"
-                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
+                  placeholder="Password"
+                  className="w-full px-3.5 py-2.5 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/50 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                 />
               </div>
 
               {error ? (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                <div className="p-3 bg-[#EDAFB8]/35 border border-[#EDAFB8] rounded-lg text-xs font-medium text-[#4A5759]">
                   {error}
                 </div>
               ) : null}
@@ -362,46 +326,42 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
               >
                 {loading
-                  ? 'Signing in...'
+                  ? 'Loading...'
                   : authTab === 'signin'
-                    ? 'Sign In with Email'
-                    : 'Create Account'}
+                    ? 'Sign In'
+                    : 'Register'}
               </button>
             </form>
 
-            <div className="mt-4">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleGoogleSignIn}
-                className="w-full py-2.5 px-4 text-sm font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                  />
-                </svg>
-                <span>
-                  {demoMode ? 'Quick Enter via Demo Role' : 'Continue with Google'}
-                </span>
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void handleGoogleSignIn()}
+              className="w-full py-2.5 px-4 text-sm font-medium text-[#4A5759] bg-[#F7E1D7] hover:bg-[#F7E1D7]/80 border border-[#DEDBD2] rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                />
+              </svg>
+              <span>{demoMode ? 'Demo Quick Enter' : 'Google Sign In'}</span>
+            </button>
           </div>
         </div>
       </main>

@@ -9,9 +9,49 @@
         "email": { "type": "string", "format": "email", "maxLength": 254 },
         "displayName": { "type": "string", "maxLength": 120 },
         "role": { "type": "string", "enum": ["teacher", "student"] },
+        "verified": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["uid", "email", "displayName", "role", "createdAt"]
+      "required": ["uid", "email", "displayName", "role", "verified", "createdAt"]
+    },
+    "TeacherAccount": {
+      "title": "TeacherAccount",
+      "description": "Teacher account directory with admin verification status column",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "verified": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "verifiedAt": { "type": "string", "maxLength": 64 },
+        "verifiedBy": { "type": "string", "maxLength": 254 }
+      },
+      "required": ["uid", "email", "displayName", "verified", "createdAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "In-app and verification workflow notifications",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "recipientEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "type": {
+          "type": "string",
+          "enum": ["teacher_verification_request", "teacher_verified", "teacher_rejected", "info"]
+        },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 500 },
+        "targetUserId": { "type": "string", "maxLength": 128 },
+        "targetUserName": { "type": "string", "maxLength": 120 },
+        "targetUserEmail": { "type": "string", "maxLength": 254 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "info"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "recipientEmail", "type", "title", "message", "status", "read", "createdAt"]
     },
     "ExamTest": {
       "title": "ExamTest",
@@ -41,11 +81,12 @@
         "testId": { "type": "string", "maxLength": 128 },
         "studentId": { "type": "string", "maxLength": 128 },
         "studentName": { "type": "string", "maxLength": 120 },
-        "studentEmail": { "type": "string", "maxLength": 254 },
+        "studentEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "violationCount": { "type": "integer" },
         "gradingStatus": { "type": "string", "enum": ["graded", "pending_review"] },
         "submittedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "testId", "studentId", "studentName", "studentEmail", "gradingStatus", "submittedAt"]
+      "required": ["id", "testId", "studentId", "studentName", "studentEmail", "violationCount", "gradingStatus", "submittedAt"]
     }
   },
   "firestore": {
@@ -53,9 +94,17 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User profile document isolated by UID"
     },
+    "/teacher_accounts/{userId}": {
+      "schema": { "$ref": "#/entities/TeacherAccount" },
+      "description": "Teacher accounts table with verified boolean column managed by admin"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Verification requests and user status notifications"
+    },
     "/tests/{testId}": {
       "schema": { "$ref": "#/entities/ExamTest" },
-      "description": "Interactive exam documents created by teachers"
+      "description": "Interactive exam documents created by verified teachers"
     },
     "/submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/Submission" },

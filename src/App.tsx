@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, RefreshCw, X } from 'lucide-react';
+import { AdminVerificationPanel } from './components/AdminVerificationPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { Navbar, type AppView } from './components/Navbar';
 import { StudentDashboard } from './components/StudentDashboard';
@@ -11,18 +13,40 @@ import {
   isFirebaseConfigured,
   testFirestoreConnection,
 } from './firebaseConfig';
+import { restoreJwtSession } from './services/apiClient';
 import {
   ensureDemoSeeded,
-  getActiveDemoUser,
   getExamTestById,
+  isAdminUser,
   listExamTests,
+  listNotifications,
   listSubmissionsForStudent,
+  markNotificationAsRead,
   saveExamTest,
   saveSubmission,
+  setTeacherAccountVerified,
   signOutUser,
   subscribeFirebaseAuth,
 } from './services/dataStore';
-import type { ExamTest, Submission, UserProfile } from './types/exam';
+import type {
+  AppNotification,
+  ExamTest,
+  Submission,
+  UserProfile,
+} from './types/exam';
+
+function extractReadableError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+      return parsed.error;
+    }
+  } catch {
+    // Plain error string
+  }
+  return raw.trim() || 'Failed to load data.';
+}
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -40,20 +64,18 @@ class AppErrorBoundary extends React.Component<
   render() {
     if (this.state.error) {
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-white border border-red-200 rounded-2xl p-6 space-y-3">
-            <h1 className="text-lg font-bold text-slate-900">
-              Something went wrong
-            </h1>
-            <p className="text-sm text-slate-600">
+        <div className="min-h-screen bg-[#DEDBD2] flex items-center justify-center p-6">
+          <div className="max-w-lg w-full bg-white border border-[#EDAFB8] rounded-2xl p-6 space-y-3">
+            <h1 className="text-lg font-bold text-[#4A5759]">Error</h1>
+            <p className="text-sm text-[#4A5759]/85">
               {this.state.error.message}
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-lg cursor-pointer"
             >
-              Reload ExamFlow
+              Reload Web-tutor
             </button>
           </div>
         </div>
@@ -67,12 +89,16 @@ function ExamFlowRoot() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [useDemoMode, setUseDemoMode] = useState<boolean>(!isFirebaseConfigured);
   const [initializing, setInitializing] = useState(true);
+  const [pendingAuthEmail, setPendingAuthEmail] = useState<string | null>(null);
 
   const [activeView, setActiveView] = useState<AppView>('dashboard');
   const [tests, setTests] = useState<ExamTest[]>([]);
   const [studentSubmissions, setStudentSubmissions] = useState<Submission[]>(
     []
   );
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [loadingData, setLoadingData] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
 
   const [draftTest, setDraftTest] = useState<ExamTest | null>(null);
   const [activeTest, setActiveTest] = useState<ExamTest | null>(null);
@@ -85,55 +111,75 @@ function ExamFlowRoot() {
   });
   const [pendingTestMeta, setPendingTestMeta] = useState<ExamTest | null>(null);
 
-  // Boot: seed demo audio/tests & restore active session or Firebase listener
+  // Boot: seed demo assets, restore persistent JWT session, and subscribe Firebase Auth
   useEffect(() => {
     let mounted = true;
+    let cleanup: (() => void) | undefined;
 
     const boot = async () => {
-      await ensureDemoSeeded();
-      if (isFirebaseConfigured) {
-        await testFirestoreConnection();
-      }
+      let authSubscribed = false;
+      try {
+        await ensureDemoSeeded();
+        if (isFirebaseConfigured) {
+          await testFirestoreConnection();
+        }
 
-      if (pendingTestId) {
-        const found = await getExamTestById(
-          pendingTestId,
-          !isFirebaseConfigured
+        if (pendingTestId) {
+          const found = await getExamTestById(
+            pendingTestId,
+            !isFirebaseConfigured
+          );
+          if (mounted && found) {
+            setPendingTestMeta(found);
+          }
+        }
+
+        // Restore persistent JWT session cookie immediately for Demo or offline mode;
+        // when Firebase is configured, wait for onAuthStateChanged if non-demo so auth.currentUser is ready.
+        const session = await restoreJwtSession();
+        if (session.authenticated && session.user && mounted) {
+          if (!isFirebaseConfigured || session.user.isDemo) {
+            setUser(session.user);
+            setUseDemoMode(Boolean(session.user.isDemo));
+            return;
+          }
+        }
+
+        if (!isFirebaseConfigured) {
+          return;
+        }
+
+        const unsubscribe = subscribeFirebaseAuth(
+          (fbProfile) => {
+            if (!mounted) return;
+            if (fbProfile) {
+              setUser(fbProfile);
+              setUseDemoMode(false);
+              setPendingAuthEmail(null);
+            }
+            setInitializing(false);
+          },
+          (pendingEmail) => {
+            if (!mounted) return;
+            setUser(null);
+            setPendingAuthEmail(pendingEmail);
+            setInitializing(false);
+          }
         );
-        if (mounted && found) {
-          setPendingTestMeta(found);
+        authSubscribed = true;
+        cleanup = unsubscribe;
+      } catch (err) {
+        if (mounted) {
+          setDataError(extractReadableError(err));
+        }
+      } finally {
+        if (mounted && !authSubscribed) {
+          setInitializing(false);
         }
       }
-
-      const demoUser = getActiveDemoUser();
-      if (demoUser && mounted) {
-        setUser(demoUser);
-        setUseDemoMode(true);
-        setInitializing(false);
-        return;
-      }
-
-      if (!isFirebaseConfigured) {
-        if (mounted) setInitializing(false);
-        return;
-      }
-
-      const unsubscribe = subscribeFirebaseAuth((fbProfile) => {
-        if (!mounted) return;
-        if (fbProfile) {
-          setUser(fbProfile);
-          setUseDemoMode(false);
-        }
-        setInitializing(false);
-      });
-
-      return unsubscribe;
     };
 
-    let cleanup: (() => void) | undefined;
-    boot().then((unsub) => {
-      if (typeof unsub === 'function') cleanup = unsub;
-    });
+    void boot();
 
     return () => {
       mounted = false;
@@ -141,44 +187,144 @@ function ExamFlowRoot() {
     };
   }, [pendingTestId]);
 
-  const refreshData = async (currentUser: UserProfile, demo: boolean) => {
-    const loadedTests = await listExamTests(currentUser, demo);
-    setTests(loadedTests);
-    if (currentUser.role === 'student') {
-      const subs = await listSubmissionsForStudent(currentUser.uid, demo);
-      setStudentSubmissions(subs);
-    }
-  };
+  const refreshData = useCallback(
+    async (currentUser: UserProfile, demo: boolean) => {
+      setLoadingData(true);
+      setDataError(null);
+      try {
+        const loadedTests = await listExamTests(currentUser, demo);
+        setTests(loadedTests);
+        if (currentUser.role === 'student') {
+          const subs = await listSubmissionsForStudent(currentUser.uid, demo);
+          setStudentSubmissions(subs);
+        }
+        try {
+          const loadedNotifs = await listNotifications(currentUser, demo);
+          setNotifications(loadedNotifs);
+        } catch {
+          // Non-blocking notification refresh
+        }
+      } catch (err) {
+        setDataError(extractReadableError(err));
+      } finally {
+        setLoadingData(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!user) return;
-    refreshData(user, useDemoMode).then(async () => {
-      if (pendingTestId) {
-        const target = await getExamTestById(pendingTestId, useDemoMode);
-        if (target) {
-          setActiveTest(target);
-          setActiveView('take_test');
+    let active = true;
+
+    const loadDashboardData = async () => {
+      setLoadingData(true);
+      setDataError(null);
+      try {
+        const loadedTests = await listExamTests(user, useDemoMode);
+        if (!active) return;
+        setTests(loadedTests);
+
+        if (user.role === 'student') {
+          const subs = await listSubmissionsForStudent(user.uid, useDemoMode);
+          if (!active) return;
+          setStudentSubmissions(subs);
         }
-        setPendingTestId(null);
+
+        try {
+          const loadedNotifs = await listNotifications(user, useDemoMode);
+          if (active) setNotifications(loadedNotifs);
+        } catch {
+          // Non-blocking notification fetch
+        }
+
+        if (pendingTestId) {
+          const target = await getExamTestById(pendingTestId, useDemoMode);
+          if (!active) return;
+          if (target) {
+            setActiveTest(target);
+            setActiveView('take_test');
+          }
+          setPendingTestId(null);
+        }
+      } catch (err) {
+        if (active) {
+          setDataError(extractReadableError(err));
+        }
+      } finally {
+        if (active) {
+          setLoadingData(false);
+        }
       }
-    });
+    };
+
+    void loadDashboardData();
+
+    return () => {
+      active = false;
+    };
   }, [user, useDemoMode]);
 
   const handleAuthenticated = (profile: UserProfile, demo: boolean) => {
+    setDataError(null);
+    setPendingAuthEmail(null);
     setUseDemoMode(demo);
     setUser(profile);
     setActiveView('dashboard');
   };
 
   const handleSignOut = async () => {
-    await signOutUser(useDemoMode);
-    setUser(null);
-    setTests([]);
-    setStudentSubmissions([]);
-    setActiveTest(null);
-    setDraftTest(null);
-    setActiveSubmission(null);
-    setActiveView('dashboard');
+    try {
+      await signOutUser(useDemoMode);
+    } catch (err) {
+      setDataError(extractReadableError(err));
+    } finally {
+      setUser(null);
+      setTests([]);
+      setStudentSubmissions([]);
+      setNotifications([]);
+      setActiveTest(null);
+      setDraftTest(null);
+      setActiveSubmission(null);
+      setActiveView('dashboard');
+    }
+  };
+
+  const handleMarkNotificationRead = async (id: string) => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+    );
+    try {
+      await markNotificationAsRead(id, useDemoMode);
+    } catch {
+      // Best-effort
+    }
+  };
+
+  const handleVerifyFromNotification = async (
+    notif: AppNotification,
+    approved: boolean
+  ) => {
+    if (!notif.targetUserId || !notif.targetUserEmail) return;
+    try {
+      await setTeacherAccountVerified(
+        {
+          uid: notif.targetUserId,
+          email: notif.targetUserEmail,
+          displayName: notif.targetUserName || notif.targetUserEmail,
+          verified: !approved,
+          createdAt: notif.createdAt,
+        },
+        approved,
+        useDemoMode
+      );
+      if (user) {
+        const refreshed = await listNotifications(user, useDemoMode);
+        setNotifications(refreshed);
+      }
+    } catch (err) {
+      setDataError(extractReadableError(err));
+    }
   };
 
   const handleSaveTest = async (testToSave: ExamTest): Promise<ExamTest> => {
@@ -200,8 +346,8 @@ function ExamFlowRoot() {
 
   if (initializing) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-600">
-        Loading ExamFlow...
+      <div className="min-h-screen bg-[#DEDBD2] flex items-center justify-center text-sm text-[#4A5759]">
+        Loading Web-tutor...
       </div>
     );
   }
@@ -210,6 +356,7 @@ function ExamFlowRoot() {
     return (
       <AuthScreen
         pendingTestTitle={pendingTestMeta?.title || null}
+        initialPendingEmail={pendingAuthEmail}
         onAuthenticated={handleAuthenticated}
       />
     );
@@ -230,18 +377,65 @@ function ExamFlowRoot() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-[#DEDBD2] flex flex-col">
       <Navbar
         user={user}
         activeView={activeView}
+        notifications={notifications}
         onNavigate={(view) => {
           setActiveView(view);
         }}
+        onMarkNotificationRead={(id) => void handleMarkNotificationRead(id)}
+        onVerifyFromNotification={handleVerifyFromNotification}
         onSignOut={handleSignOut}
       />
 
+      {dataError ? (
+        <div className="max-w-[1320px] w-full mx-auto px-6 pt-4">
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#F7E1D7] border border-[#EDAFB8] text-[#4A5759] text-xs"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-[#4A5759]" />
+              <span className="font-medium truncate">{dataError}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={loadingData}
+                onClick={() => void refreshData(user, useDemoMode)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 disabled:opacity-60 rounded-md cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${loadingData ? 'animate-spin' : ''}`}
+                />
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => setDataError(null)}
+                aria-label="Dismiss"
+                className="p-1 text-[#4A5759]/75 hover:text-[#4A5759] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <main className="flex-1">
-        {activeView === 'upload' && user.role === 'teacher' ? (
+        {activeView === 'admin_verify' && isAdminUser(user) ? (
+          <AdminVerificationPanel
+            useDemoMode={useDemoMode}
+            onUpdated={() => {
+              void listNotifications(user, useDemoMode)
+                .then(setNotifications)
+                .catch(() => {});
+            }}
+          />
+        ) : activeView === 'upload' && user.role === 'teacher' ? (
           <TeacherUploadStudio
             user={user}
             useDemoMode={useDemoMode}
@@ -272,6 +466,7 @@ function ExamFlowRoot() {
           <TeacherDashboard
             tests={tests}
             useDemoMode={useDemoMode}
+            loadingTests={loadingData}
             onCreateNew={() => setActiveView('upload')}
             onEditTest={(test) => {
               setDraftTest(test);
@@ -287,17 +482,22 @@ function ExamFlowRoot() {
             user={user}
             tests={tests}
             submissions={studentSubmissions}
+            loading={loadingData}
             onStartTest={(test) => {
               setActiveTest(test);
               setActiveView('take_test');
             }}
             onViewSubmission={async (sub) => {
               setActiveSubmission(sub);
-              const found =
-                tests.find((t) => t.id === sub.testId) ||
-                (await getExamTestById(sub.testId, useDemoMode));
-              setActiveTest(found);
-              setActiveView('student_result');
+              try {
+                const found =
+                  tests.find((t) => t.id === sub.testId) ||
+                  (await getExamTestById(sub.testId, useDemoMode));
+                setActiveTest(found);
+                setActiveView('student_result');
+              } catch (err) {
+                setDataError(extractReadableError(err));
+              }
             }}
           />
         )}

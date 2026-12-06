@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
@@ -9,10 +10,13 @@ import {
   HelpCircle,
   Loader2,
   Plus,
+  RefreshCw,
+  Shield,
   Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
+import { apiFetch } from '../services/apiClient';
 import { listSubmissionsForTest, saveSubmission } from '../services/dataStore';
 import type { ExamTest, QuestionResult, Submission } from '../types/exam';
 import {
@@ -22,9 +26,23 @@ import {
   recalculateSubmissionTotals,
 } from '../utils/grading';
 
+function extractReadableError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+      return parsed.error;
+    }
+  } catch {
+    // Plain string
+  }
+  return raw.trim() || 'Failed to load submissions.';
+}
+
 interface TeacherDashboardProps {
   tests: ExamTest[];
   useDemoMode: boolean;
+  loadingTests?: boolean;
   onCreateNew: () => void;
   onEditTest: (test: ExamTest) => void;
   onPreviewTest: (test: ExamTest) => void;
@@ -33,6 +51,7 @@ interface TeacherDashboardProps {
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   tests,
   useDemoMode,
+  loadingTests = false,
   onCreateNew,
   onEditTest,
   onPreviewTest,
@@ -42,8 +61,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   );
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [loadingSubs, setLoadingSubs] = useState(false);
+  const [subsError, setSubsError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [inspectingSub, setInspectingSub] = useState<Submission | null>(null);
+  const [violationLogSub, setViolationLogSub] = useState<Submission | null>(
+    null
+  );
   const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
 
@@ -52,21 +76,31 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   useEffect(() => {
     if (!selectedTest) {
       setSubmissions([]);
+      setSubsError(null);
+      setLoadingSubs(false);
       return;
     }
     let active = true;
-    setLoadingSubs(true);
-    listSubmissionsForTest(selectedTest.id, useDemoMode)
-      .then((list) => {
+
+    const loadSubmissions = async () => {
+      setLoadingSubs(true);
+      setSubsError(null);
+      try {
+        const list = await listSubmissionsForTest(selectedTest.id, useDemoMode);
         if (active) setSubmissions(list);
-      })
-      .finally(() => {
+      } catch (err) {
+        if (active) setSubsError(extractReadableError(err));
+      } finally {
         if (active) setLoadingSubs(false);
-      });
+      }
+    };
+
+    void loadSubmissions();
+
     return () => {
       active = false;
     };
-  }, [selectedTest?.id, useDemoMode]);
+  }, [selectedTest?.id, useDemoMode, reloadSeq]);
 
   const handleCopyShareLink = (testId: string) => {
     const url = `${window.location.origin}/?testId=${testId}`;
@@ -85,12 +119,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     setVerifyingKey(key);
 
     try {
-      // Find original question metadata for keyword/starter context
       const parentQ = selectedTest?.sections
         .flatMap((s) => s.questions)
         .find((q) => q.id === (res.parentQuestionId || res.questionId));
 
-      const resp = await fetch('/api/ai/verify-rewrite', {
+      const resp = await apiFetch('/api/ai/verify-rewrite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -105,7 +138,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
       const data = await resp.json();
       if (!resp.ok) {
-        throw new Error(data.error || 'AI verification failed.');
+        throw new Error(data.error || 'AI Verify failed.');
       }
 
       const ratio =
@@ -122,7 +155,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               ...item,
               status: 'ai_verified' as const,
               earnedPoints,
-              aiFeedback: data.feedback || 'Verified by Gemini 4 Hydrogen.',
+              aiFeedback: data.feedback || 'AI Verified.',
             }
           : item
       );
@@ -139,7 +172,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       );
     } catch (err) {
       setVerifyError(
-        err instanceof Error ? err.message : 'Failed to run AI Verify.'
+        err instanceof Error ? err.message : 'AI Verify failed.'
       );
     } finally {
       setVerifyingKey(null);
@@ -151,25 +184,32 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     index: number,
     earnedPoints: number
   ) => {
-    const updatedResults = sub.results.map((item, idx) =>
-      idx === index
-        ? {
-            ...item,
-            status:
-              earnedPoints > 0 ? ('correct' as const) : ('incorrect' as const),
-            earnedPoints,
-          }
-        : item
-    );
-    const recalculated = recalculateSubmissionTotals({
-      ...sub,
-      results: updatedResults,
-    });
-    const saved = await saveSubmission(recalculated, useDemoMode);
-    setInspectingSub(saved);
-    setSubmissions((prev) =>
-      prev.map((s) => (s.id === saved.id ? saved : s))
-    );
+    setVerifyError(null);
+    try {
+      const updatedResults = sub.results.map((item, idx) =>
+        idx === index
+          ? {
+              ...item,
+              status:
+                earnedPoints > 0
+                  ? ('correct' as const)
+                  : ('incorrect' as const),
+              earnedPoints,
+            }
+          : item
+      );
+      const recalculated = recalculateSubmissionTotals({
+        ...sub,
+        results: updatedResults,
+      });
+      const saved = await saveSubmission(recalculated, useDemoMode);
+      setInspectingSub(saved);
+      setSubmissions((prev) =>
+        prev.map((s) => (s.id === saved.id ? saved : s))
+      );
+    } catch (err) {
+      setVerifyError(extractReadableError(err));
+    }
   };
 
   const pendingCount = submissions.filter(
@@ -182,66 +222,61 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       : 0;
 
   return (
-    <div className="max-w-[1320px] mx-auto px-6 py-8 space-y-8">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Teacher Assessment Dashboard
-          </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Manage published exams, share test links, inspect student
-            submissions, and export results.
-          </p>
-        </div>
+    <div className="max-w-[1320px] mx-auto px-6 py-8 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#4A5759]/20 pb-4">
+        <h1 className="text-2xl font-bold text-[#4A5759]">Dashboard</h1>
 
         <button
           type="button"
           onClick={onCreateNew}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-lg transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          Upload &amp; Create New Exam
+          New Exam
         </button>
       </div>
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Total Exams</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+        <div className="bg-white border border-[#DEDBD2] rounded-xl p-4">
+          <div className="text-xs text-[#4A5759]/75">Exams</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-[#4A5759] mt-1">
             {tests.length}
           </div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Submissions (Selected)</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+        <div className="bg-white border border-[#DEDBD2] rounded-xl p-4">
+          <div className="text-xs text-[#4A5759]/75">Submissions</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-[#4A5759] mt-1">
             {submissions.length}
           </div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Pending Review</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-amber-700 mt-1">
+        <div className="bg-white border border-[#DEDBD2] rounded-xl p-4">
+          <div className="text-xs text-[#4A5759]/75">Pending</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-[#4A5759] mt-1">
             {pendingCount}
           </div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Average Scaled Score</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-indigo-700 mt-1">
+        <div className="bg-white border border-[#DEDBD2] rounded-xl p-4">
+          <div className="text-xs text-[#4A5759]/75">Avg Score</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-[#4A5759] mt-1">
             {selectedTest
-              ? `${formatScoreValue(avgScaled, selectedTest.ieltsHalfBandRounding)} / ${selectedTest.maxScale}`
+              ? `${formatScoreValue(avgScaled, selectedTest.ieltsHalfBandRounding)}/${selectedTest.maxScale}`
               : '—'}
           </div>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left: Teacher Exams List */}
+        {/* Exams List */}
         <section className="lg:col-span-5 space-y-3">
-          <h2 className="text-sm font-bold text-slate-900">Your Exams</h2>
-          {tests.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-600">
-              No exams created yet. Click &ldquo;Upload &amp; Create New
-              Exam&rdquo; to parse your first document.
+          <h2 className="text-sm font-bold text-[#4A5759]">Exams</h2>
+          {loadingTests && tests.length === 0 ? (
+            <div className="bg-white border border-[#DEDBD2] rounded-xl p-6 text-xs text-[#4A5759]/75">
+              Loading...
+            </div>
+          ) : tests.length === 0 ? (
+            <div className="bg-white border border-[#DEDBD2] rounded-xl p-6 text-xs text-[#4A5759]/75">
+              No exams yet.
             </div>
           ) : (
             <div className="space-y-3">
@@ -255,37 +290,49 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   <div
                     key={test.id}
                     onClick={() => setSelectedTestId(test.id)}
-                    className={`bg-white border rounded-xl p-4 space-y-3 cursor-pointer transition-colors ${
+                    className={`border rounded-xl p-4 space-y-3 cursor-pointer transition-colors ${
                       isSelected
-                        ? 'border-indigo-600 ring-1 ring-indigo-600/20'
-                        : 'border-slate-200 hover:border-slate-300'
+                        ? 'bg-[#F7E1D7]/55 border-[#4A5759]'
+                        : 'bg-white border-[#DEDBD2] hover:bg-[#F7E1D7]/45 hover:border-[#4A5759]/60'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-xs text-slate-500">
-                          {test.category} · {test.published ? 'Published' : 'Draft'} ·{' '}
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#4A5759]/75">
+                          <span>{test.category}</span>
+                          <span>·</span>
+                          <span>{test.published ? 'Published' : 'Draft'}</span>
+                          <span>·</span>
                           <span className="font-mono tabular-nums">
                             {qTotal} items
                           </span>
+                          {test.screenMonitor?.enabled ? (
+                            <>
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-0.5 text-[#4A5759] font-semibold">
+                                <Shield className="w-3 h-3" />
+                                Monitor
+                              </span>
+                            </>
+                          ) : null}
                         </div>
-                        <h3 className="text-sm font-bold text-slate-900 mt-0.5 truncate">
+                        <h3 className="text-sm font-bold text-[#4A5759] mt-0.5 truncate">
                           {test.title}
                         </h3>
                       </div>
-                      <span className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
+                      <span className="text-xs font-mono tabular-nums text-[#4A5759] shrink-0">
                         /{test.maxScale}
                       </span>
                     </div>
 
                     <div
-                      className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100"
+                      className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#DEDBD2]"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
                         type="button"
                         onClick={() => handleCopyShareLink(test.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-md cursor-pointer"
                       >
                         {copiedId === test.id ? (
                           <>
@@ -302,7 +349,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       <button
                         type="button"
                         onClick={() => onEditTest(test)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/60 rounded-md cursor-pointer"
                       >
                         <Edit3 className="w-3 h-3" />
                         Edit
@@ -310,10 +357,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       <button
                         type="button"
                         onClick={() => onPreviewTest(test)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/60 rounded-md cursor-pointer"
                       >
                         <Eye className="w-3 h-3" />
-                        Test Mode
+                        Preview
                       </button>
                     </div>
                   </div>
@@ -323,10 +370,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           )}
         </section>
 
-        {/* Right: Submissions Table */}
+        {/* Submissions Table */}
         <section className="lg:col-span-7 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-bold text-slate-900 truncate">
+            <h2 className="text-sm font-bold text-[#4A5759] truncate">
               Submissions {selectedTest ? `· ${selectedTest.title}` : ''}
             </h2>
             {selectedTest && submissions.length > 0 ? (
@@ -335,90 +382,139 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 onClick={() =>
                   exportSubmissionsToCsv(selectedTest.title, submissions)
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:border-slate-300 rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                Export to CSV
+                Export CSV
               </button>
             ) : null}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+          {subsError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#F7E1D7] border border-[#EDAFB8] text-[#4A5759] text-xs"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="font-medium truncate">{subsError}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={loadingSubs}
+                  onClick={() => setReloadSeq((n) => n + 1)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 disabled:opacity-60 rounded-md cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${loadingSubs ? 'animate-spin' : ''}`}
+                  />
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubsError(null)}
+                  aria-label="Dismiss"
+                  className="p-1 text-[#4A5759]/75 hover:text-[#4A5759] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="bg-white border border-[#DEDBD2] rounded-xl overflow-x-auto">
             {loadingSubs ? (
-              <div className="p-8 text-center text-xs text-slate-500">
-                Loading submissions...
+              <div className="p-6 text-center text-xs text-[#4A5759]/75">
+                Loading...
               </div>
             ) : submissions.length === 0 ? (
-              <div className="p-8 text-center text-sm text-slate-500">
-                No student submissions recorded for this exam yet. Copy the
-                share link and open it as a Student to test.
+              <div className="p-6 text-center text-xs text-[#4A5759]/75">
+                No submissions yet.
               </div>
             ) : (
               <table className="w-full text-sm text-left border-collapse">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                  <tr className="bg-[#F7E1D7] border-b border-[#DEDBD2] text-xs font-bold text-[#4A5759]">
                     <th className="px-4 py-3">Student</th>
                     <th className="px-4 py-3 text-right">Scaled</th>
                     <th className="px-4 py-3 text-right">Raw</th>
                     <th className="px-4 py-3 text-right">Time</th>
+                    <th className="px-4 py-3 text-right">Violations</th>
                     <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Review</th>
+                    <th className="px-4 py-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {submissions.map((sub) => (
-                    <tr
-                      key={sub.id}
-                      className="border-b border-slate-200 last:border-b-0 hover:bg-slate-50/70"
-                    >
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900 text-xs">
-                          {sub.studentName}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          {sub.studentEmail}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums font-bold text-indigo-700 text-xs">
-                        {formatScoreValue(
-                          sub.scaledScore,
-                          sub.ieltsHalfBandRounding
-                        )}
-                        /{sub.maxScale}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700 text-xs">
-                        {sub.rawScore}/{sub.totalPoints}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600 text-xs">
-                        {formatDuration(sub.elapsedSeconds)}
-                      </td>
-                      <td className="px-4 py-3 text-xs">
-                        {sub.gradingStatus === 'pending_review' ? (
-                          <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
-                            <HelpCircle className="w-3.5 h-3.5" />
-                            Pending
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Graded
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInspectingSub(sub);
-                            setVerifyError(null);
-                          }}
-                          className="px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md cursor-pointer"
-                        >
-                          Inspect
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {submissions.map((sub) => {
+                    const vCount = sub.violationCount ?? 0;
+                    return (
+                      <tr
+                        key={sub.id}
+                        className="border-b border-[#DEDBD2] last:border-b-0 hover:bg-[#F7E1D7]/45"
+                      >
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-[#4A5759] text-xs">
+                            {sub.studentName}
+                          </div>
+                          <div className="text-xs text-[#4A5759]/70">
+                            {sub.studentEmail}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums font-bold text-[#4A5759] text-xs">
+                          {formatScoreValue(
+                            sub.scaledScore,
+                            sub.ieltsHalfBandRounding
+                          )}
+                          /{sub.maxScale}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums text-[#4A5759]/85 text-xs">
+                          {sub.rawScore}/{sub.totalPoints}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums text-[#4A5759]/85 text-xs">
+                          {formatDuration(sub.elapsedSeconds)}
+                        </td>
+                        <td className="px-4 py-3 text-right text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setViolationLogSub(sub)}
+                            className={`font-mono tabular-nums font-semibold px-2 py-0.5 rounded cursor-pointer ${
+                              vCount > 0
+                                ? 'bg-[#EDAFB8] text-[#4A5759] hover:bg-[#EDAFB8]/80'
+                                : 'text-[#4A5759]/75 hover:bg-[#F7E1D7]'
+                            }`}
+                          >
+                            {vCount}
+                          </button>
+                        </td>
+                        <td className="px-4 py-3 text-xs">
+                          {sub.gradingStatus === 'pending_review' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8]/55 font-semibold text-[#4A5759]">
+                              <HelpCircle className="w-3.5 h-3.5" />
+                              Pending
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#B0C4B1]/55 font-semibold text-[#4A5759]">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Graded
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInspectingSub(sub);
+                              setVerifyError(null);
+                            }}
+                            className="px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-md cursor-pointer"
+                          >
+                            Inspect
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -426,30 +522,83 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         </section>
       </div>
 
+      {/* Violation Log Modal */}
+      {violationLogSub ? (
+        <div className="fixed inset-0 z-50 bg-[#4A5759]/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#DEDBD2] rounded-2xl max-w-lg w-full max-h-[80vh] flex flex-col">
+            <div className="px-6 py-4 bg-[#F7E1D7] rounded-t-2xl border-b border-[#DEDBD2] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-[#4A5759]" />
+                <h3 className="text-sm font-bold text-[#4A5759]">
+                  Violations · {violationLogSub.studentName}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViolationLogSub(null)}
+                className="text-[#4A5759]/75 hover:text-[#4A5759] cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto space-y-2">
+              {!violationLogSub.violations ||
+              violationLogSub.violations.length === 0 ? (
+                <div className="text-xs text-[#4A5759]/75">
+                  No violations logged.
+                </div>
+              ) : (
+                violationLogSub.violations.map((v, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between gap-3 p-3 bg-[#EDAFB8]/30 border border-[#EDAFB8] rounded-lg text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-[#4A5759]">
+                        {v.type.replace('_', ' ')}
+                      </div>
+                      <div className="font-mono text-[#4A5759]/80">
+                        {new Date(v.timestamp).toLocaleTimeString()}
+                      </div>
+                    </div>
+                    <div className="font-mono tabular-nums font-semibold text-[#4A5759]">
+                      {v.awayMs > 0
+                        ? `${(v.awayMs / 1000).toFixed(1)}s away`
+                        : 'Instant'}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* Individual Submission Inspector Modal */}
       {inspectingSub ? (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+        <div className="fixed inset-0 z-50 bg-[#4A5759]/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#DEDBD2] rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col">
+            <div className="px-6 py-4 bg-[#F7E1D7] rounded-t-2xl border-b border-[#DEDBD2] flex items-center justify-between gap-4">
               <div>
-                <h3 className="text-base font-bold text-slate-900">
+                <h3 className="text-base font-bold text-[#4A5759]">
                   {inspectingSub.studentName} · {inspectingSub.studentEmail}
                 </h3>
-                <p className="text-xs font-mono tabular-nums text-slate-600 mt-0.5">
-                  Scaled:{' '}
+                <p className="text-xs font-mono tabular-nums text-[#4A5759]/85 mt-0.5">
                   {formatScoreValue(
                     inspectingSub.scaledScore,
                     inspectingSub.ieltsHalfBandRounding
-                  )}{' '}
-                  / {inspectingSub.maxScale} ({inspectingSub.rawScore}/
-                  {inspectingSub.totalPoints} raw points)
+                  )}
+                  /{inspectingSub.maxScale} ({inspectingSub.rawScore}/
+                  {inspectingSub.totalPoints}) ·{' '}
+                  {inspectingSub.violationCount ?? 0} violations
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setInspectingSub(null)}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                aria-label="Close submission inspector"
+                className="text-[#4A5759]/75 hover:text-[#4A5759] cursor-pointer"
+                aria-label="Close"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -457,7 +606,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
             <div className="p-6 overflow-y-auto space-y-4">
               {verifyError ? (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                <div className="p-3 bg-[#EDAFB8]/35 border border-[#EDAFB8] rounded-lg text-xs font-medium text-[#4A5759]">
                   {verifyError}
                 </div>
               ) : null}
@@ -468,73 +617,69 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 return (
                   <div
                     key={`${res.questionId}-${idx}`}
-                    className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5"
+                    className="p-4 bg-[#DEDBD2]/35 border border-[#DEDBD2] rounded-xl space-y-2.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-mono font-bold text-slate-900">
+                      <span className="text-xs font-mono font-bold text-[#4A5759]">
                         {res.label} · {res.questionType}
                       </span>
                       <div className="flex items-center gap-2 text-xs font-semibold">
                         {res.status === 'correct' ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-700">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#B0C4B1] text-[#4A5759]">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            Correct ({res.earnedPoints}/{res.maxPoints})
+                            {res.earnedPoints}/{res.maxPoints}
                           </span>
                         ) : res.status === 'ai_verified' ? (
-                          <span className="inline-flex items-center gap-1 text-indigo-700">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#B0C4B1] text-[#4A5759]">
                             <Sparkles className="w-3.5 h-3.5" />
                             AI Verified ({res.earnedPoints}/{res.maxPoints})
                           </span>
                         ) : res.status === 'pending' ? (
-                          <span className="inline-flex items-center gap-1 text-amber-700">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F7E1D7] border border-[#EDAFB8] text-[#4A5759]">
                             <HelpCircle className="w-3.5 h-3.5" />
-                            Pending Review
+                            Pending
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-red-700">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8] text-[#4A5759]">
                             <XCircle className="w-3.5 h-3.5" />
-                            Incorrect (0/{res.maxPoints})
+                            0/{res.maxPoints}
                           </span>
                         )}
                       </div>
                     </div>
 
-                    <p className="text-xs font-medium text-slate-800">
+                    <p className="text-xs font-medium text-[#4A5759]">
                       {res.prompt}
                     </p>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                      <div className="p-2.5 bg-white border border-slate-200 rounded">
-                        <span className="text-slate-500 block font-semibold">
-                          Student Answer
+                      <div className="p-2.5 bg-white border border-[#DEDBD2] rounded">
+                        <span className="text-[#4A5759]/70 block font-semibold">
+                          Student
                         </span>
-                        <span className="text-slate-900">
-                          {res.studentAnswer || '(Blank)'}
+                        <span className="text-[#4A5759]">
+                          {res.studentAnswer || '—'}
                         </span>
                       </div>
-                      <div className="p-2.5 bg-white border border-slate-200 rounded">
-                        <span className="text-slate-500 block font-semibold">
-                          Answer Key
+                      <div className="p-2.5 bg-[#F7E1D7]/55 border border-[#DEDBD2] rounded">
+                        <span className="text-[#4A5759]/70 block font-semibold">
+                          Key
                         </span>
-                        <span className="font-mono text-slate-900">
-                          {res.expectedAnswer || '(None)'}
+                        <span className="font-mono text-[#4A5759]">
+                          {res.expectedAnswer || '—'}
                         </span>
                       </div>
                     </div>
 
                     {res.aiFeedback ? (
-                      <div className="p-2.5 bg-indigo-50 border border-indigo-200 rounded text-xs text-indigo-950">
-                        <span className="font-semibold">Gemini Feedback:</span>{' '}
+                      <div className="p-2.5 bg-[#F7E1D7] border border-[#B0C4B1] rounded text-xs text-[#4A5759]">
+                        <span className="font-semibold">AI Note:</span>{' '}
                         {res.aiFeedback}
                       </div>
                     ) : null}
 
-                    {/* Teacher Grading Controls + AI Verify for Sentence Rewriting */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-xs text-slate-500">
-                          Override points:
-                        </span>
                         <button
                           type="button"
                           onClick={() =>
@@ -544,9 +689,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                               res.maxPoints
                             )
                           }
-                          className="px-2 py-1 text-xs font-semibold bg-white border border-slate-200 hover:border-emerald-400 rounded cursor-pointer"
+                          className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#B0C4B1] rounded cursor-pointer"
                         >
-                          Full ({res.maxPoints})
+                          {res.maxPoints} pt
                         </button>
                         <button
                           type="button"
@@ -557,18 +702,18 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                               res.maxPoints / 2
                             )
                           }
-                          className="px-2 py-1 text-xs font-semibold bg-white border border-slate-200 hover:border-amber-400 rounded cursor-pointer"
+                          className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#F7E1D7] rounded cursor-pointer"
                         >
-                          Half ({res.maxPoints / 2})
+                          {res.maxPoints / 2} pt
                         </button>
                         <button
                           type="button"
                           onClick={() =>
                             handleManualScoreUpdate(inspectingSub, idx, 0)
                           }
-                          className="px-2 py-1 text-xs font-semibold bg-white border border-slate-200 hover:border-red-400 rounded cursor-pointer"
+                          className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#EDAFB8] rounded cursor-pointer"
                         >
-                          Zero (0)
+                          0 pt
                         </button>
                       </div>
 
@@ -579,7 +724,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                           onClick={() =>
                             handleAiVerifyResult(inspectingSub, res, idx)
                           }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-lg cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 disabled:opacity-60 rounded-lg cursor-pointer"
                         >
                           {isVerifying ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />

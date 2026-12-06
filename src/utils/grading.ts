@@ -265,6 +265,7 @@ export function exportSubmissionsToCsv(
     'Total Points',
     'Percentage',
     'Completion Time',
+    'Violations',
     'Status',
     'Submitted At',
   ];
@@ -281,6 +282,7 @@ export function exportSubmissionsToCsv(
       s.totalPoints,
       pct,
       formatDuration(s.elapsedSeconds),
+      s.violationCount ?? 0,
       s.gradingStatus === 'graded' ? 'Graded' : 'Pending Review',
       new Date(s.submittedAt).toLocaleString(),
     ];
@@ -294,7 +296,7 @@ export function exportSubmissionsToCsv(
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  const safeName = testTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'examflow-results';
+  const safeName = testTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'web-tutor-results';
   link.href = url;
   link.setAttribute('download', `${safeName}-submissions.csv`);
   document.body.appendChild(link);

@@ -91,7 +91,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         setIsPlaying(true);
         setHasStartedOnce(true);
       } catch {
-        // Autoplay or playback error
+        // Playback blocked
       }
       return;
     }
@@ -118,7 +118,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
-    <div className="sticky top-16 z-20 bg-white border-b border-slate-200 px-6 py-3">
+    <div className="sticky top-16 z-20 bg-[#F7E1D7] border-b border-[#DEDBD2] px-6 py-3">
       <audio
         ref={audioRef}
         src={srcUrl || undefined}
@@ -146,10 +146,10 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             onClick={handleTogglePlay}
             className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               isStrict && hasStartedOnce
-                ? 'bg-slate-200 text-slate-600'
-                : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                ? 'bg-[#DEDBD2] text-[#4A5759]'
+                : 'bg-[#4A5759] hover:bg-[#4A5759]/90 text-white'
             }`}
-            aria-label={isPlaying ? 'Pause audio' : 'Play audio'}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
           >
             {isPlaying ? (
               isStrict ? (
@@ -166,8 +166,8 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             <button
               type="button"
               onClick={() => handleSeek(currentTime - 10)}
-              title="Rewind 10 seconds"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Rewind 10s"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               10s
@@ -175,39 +175,34 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
           ) : null}
 
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-900 truncate">
+            <div className="text-xs font-semibold text-[#4A5759] truncate">
               {sectionTitle} · {track.label}
             </div>
-            <div className="text-xs text-slate-500 flex items-center gap-2">
+            <div className="text-xs text-[#4A5759]/75 flex items-center gap-1.5">
               {isStrict ? (
-                <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
+                <span className="inline-flex items-center gap-1 text-[#4A5759] font-medium">
                   <Lock className="w-3 h-3" />
                   {hasCompletedStrict
-                    ? 'Exam Audio Completed (Single Pass)'
+                    ? 'Completed'
                     : hasStartedOnce
-                      ? 'Exam Mode Active — Pause & Seek Locked'
-                      : 'Strict Exam Mode — Plays Once'}
+                      ? 'Strict Mode Locked'
+                      : 'Single Pass'}
                 </span>
               ) : (
-                <span>
-                  {isReviewUnlocked
-                    ? 'Review Mode — Full Scrubbing Unlocked'
-                    : 'Practice Mode — Replay & Seek Enabled'}
-                </span>
+                <span>{isReviewUnlocked ? 'Review Mode' : 'Practice Mode'}</span>
               )}
             </div>
           </div>
         </div>
 
-        {/* Scrubber */}
         <div className="flex-1 min-w-[220px] max-w-md flex items-center gap-3">
-          <span className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
+          <span className="text-xs font-mono tabular-nums text-[#4A5759] shrink-0">
             {formatDuration(currentTime)}
           </span>
           {isStrict ? (
-            <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
+            <div className="flex-1 h-2 bg-[#DEDBD2] rounded-full overflow-hidden">
               <div
-                className="h-full bg-indigo-600 transition-all duration-150"
+                className="h-full bg-[#B0C4B1] transition-all duration-150"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
@@ -219,19 +214,18 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               step={0.5}
               value={currentTime}
               onChange={(e) => handleSeek(Number(e.target.value))}
-              aria-label="Audio playback position"
-              className="flex-1 accent-indigo-600 cursor-pointer"
+              aria-label="Audio progress"
+              className="flex-1 accent-[#4A5759] bg-[#B0C4B1] rounded-lg cursor-pointer"
             />
           )}
-          <span className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
+          <span className="text-xs font-mono tabular-nums text-[#4A5759] shrink-0">
             {formatDuration(duration)}
           </span>
         </div>
 
-        {/* Speed & Volume */}
         <div className="flex items-center gap-3 shrink-0">
           {!isStrict ? (
-            <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg">
+            <div className="flex items-center gap-1 bg-[#DEDBD2] p-0.5 rounded-lg">
               {[0.75, 1, 1.25].map((rate) => (
                 <button
                   key={rate}
@@ -239,8 +233,8 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   onClick={() => setPlaybackRate(rate)}
                   className={`px-2 py-1 text-xs font-mono font-medium rounded-md transition-colors cursor-pointer ${
                     playbackRate === rate
-                      ? 'bg-white text-indigo-700 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-[#4A5759] text-white'
+                      : 'text-[#4A5759] hover:bg-white/60'
                   }`}
                 >
                   {rate}x
@@ -253,8 +247,8 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             <button
               type="button"
               onClick={() => setMuted((m) => !m)}
-              className="p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
-              aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+              className="p-1.5 text-[#4A5759] hover:bg-[#DEDBD2]/60 rounded cursor-pointer"
+              aria-label={muted ? 'Unmute' : 'Mute'}
             >
               {muted || volume === 0 ? (
                 <VolumeX className="w-4 h-4" />
@@ -272,8 +266,8 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 setMuted(false);
                 setVolume(Number(e.target.value));
               }}
-              aria-label="Audio volume"
-              className="w-20 accent-indigo-600 cursor-pointer"
+              aria-label="Volume"
+              className="w-20 accent-[#4A5759] cursor-pointer"
             />
           </div>
         </div>
