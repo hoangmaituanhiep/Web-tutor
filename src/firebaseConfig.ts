@@ -11,24 +11,24 @@ import { getStorage, type FirebaseStorage } from 'firebase/storage';
 /**
  * ExamFlow Firebase Configuration
  * Replace these placeholders with your Firebase Web App credentials
- * (or supply VITE_FIREBASE_* environment variables) to enable live
+ * (or supply FIREBASE_* environment variables) to enable live
  * Firebase Auth, Firestore, and Cloud Storage.
  *
  * When placeholders are left untouched, ExamFlow automatically uses
  * Local Demo Mode (localStorage + IndexedDB Blob storage).
  */
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'YOUR_FIREBASE_API_KEY',
+  apiKey: import.meta.env.FIREBASE_API_KEY || 'YOUR_FIREBASE_API_KEY',
   authDomain:
-    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'YOUR_PROJECT_ID.firebaseapp.com',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'YOUR_PROJECT_ID',
+    import.meta.env.FIREBASE_AUTH_DOMAIN || 'YOUR_PROJECT_ID.firebaseapp.com',
+  projectId: import.meta.env.FIREBASE_PROJECT_ID || 'YOUR_PROJECT_ID',
   storageBucket:
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'YOUR_PROJECT_ID.appspot.com',
+    import.meta.env.FIREBASE_STORAGE_BUCKET || 'YOUR_PROJECT_ID.appspot.com',
   messagingSenderId:
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || 'YOUR_MESSAGING_SENDER_ID',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || 'YOUR_FIREBASE_APP_ID',
+    import.meta.env.FIREBASE_MESSAGING_SENDER_ID || 'YOUR_MESSAGING_SENDER_ID',
+  appId: import.meta.env.FIREBASE_APP_ID || 'YOUR_FIREBASE_APP_ID',
   firestoreDatabaseId:
-    import.meta.env.VITE_FIREBASE_DATABASE_ID || '(default)',
+    import.meta.env.FIREBASE_DATABASE_ID || '(default)',
 };
 
 export const isFirebaseConfigured =
