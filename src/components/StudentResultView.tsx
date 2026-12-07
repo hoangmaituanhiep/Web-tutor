@@ -10,6 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { resolveMediaUrl } from '../services/mediaStore';
+import { ResolvedImage } from './ResolvedImage';
 import type {
   ExamTest,
   QuestionType,
@@ -78,7 +79,11 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
       if (!test?.images || test.images.length === 0) return;
       const map: Record<string, string> = {};
       for (const img of test.images) {
-        const resolved = await resolveMediaUrl(img.url, img.indexedDbKey);
+        const resolved = await resolveMediaUrl(
+          img.url,
+          img.indexedDbKey,
+          img.mediaAssetId
+        );
         if (resolved) map[img.id] = resolved;
       }
       if (active) setPromptImageUrls(map);
@@ -241,6 +246,9 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
                   .find(
                     (q) => q.id === (res.parentQuestionId || res.questionId)
                   );
+                const promptImage = parentQ?.imageId
+                  ? test?.images.find((im) => im.id === parentQ.imageId)
+                  : undefined;
                 const promptImageUrl = parentQ?.imageId
                   ? promptImageUrls[parentQ.imageId]
                   : undefined;
@@ -281,12 +289,12 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
                       <p className="text-sm font-medium text-[#4A5759] whitespace-pre-wrap">
                         {res.prompt}
                       </p>
-                      {promptImageUrl ? (
+                      {promptImage ? (
                         <div className="bg-[#F7E1D7]/45 border border-[#DEDBD2] rounded-lg p-3 inline-block">
-                          <img
+                          <ResolvedImage
+                            image={promptImage}
                             src={promptImageUrl}
                             alt={`${res.label} visual`}
-                            referrerPolicy="no-referrer"
                             className="max-h-56 object-contain rounded bg-white"
                           />
                         </div>

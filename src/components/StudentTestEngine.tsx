@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { resolveMediaUrl } from '../services/mediaStore';
+import { ResolvedImage } from './ResolvedImage';
 import type {
   ExamQuestion,
   ExamSection,
@@ -218,12 +219,16 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
     const loadImages = async () => {
       const resolved: Record<string, string> = {};
       for (const img of test.images) {
-        const url = await resolveMediaUrl(img.url, img.indexedDbKey);
+        const url = await resolveMediaUrl(
+          img.url,
+          img.indexedDbKey,
+          img.mediaAssetId
+        );
         if (url) resolved[img.id] = url;
       }
       if (active) setImageUrls(resolved);
     };
-    loadImages();
+    void loadImages();
     return () => {
       active = false;
     };
@@ -641,7 +646,9 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
     const isFlagged = flaggedIds.includes(q.id);
     const isCurrent = currentQuestionId === q.id;
     const currentAns = answers[q.id] || '';
-    const mapImageUrl = q.imageId ? imageUrls[q.imageId] : undefined;
+    const mapImage = q.imageId
+      ? test.images.find((im) => im.id === q.imageId)
+      : undefined;
 
     const wordCount = countWords(currentAns);
     const exceedsWordLimit =
@@ -703,12 +710,12 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
           </button>
         </div>
 
-        {mapImageUrl ? (
+        {mapImage ? (
           <div className="bg-[#F7E1D7]/55 border border-[#DEDBD2] rounded-lg p-3">
-            <img
-              src={mapImageUrl}
+            <ResolvedImage
+              image={mapImage}
+              src={imageUrls[mapImage.id]}
               alt={`Diagram Q${q.number}`}
-              referrerPolicy="no-referrer"
               className="max-h-80 w-full object-contain mx-auto rounded"
             />
           </div>
@@ -946,6 +953,9 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
           const isFlagged = flaggedIds.includes(q.id);
           const currentAns = answers[q.id] || '';
           const wCount = countWords(currentAns);
+          const taskImage = q.imageId
+            ? test.images.find((im) => im.id === q.imageId)
+            : undefined;
           const taskImageUrl = q.imageId ? imageUrls[q.imageId] : undefined;
           const targetWords = q.recommendedWords;
           const reachedTarget =
@@ -999,25 +1009,29 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                   )}
                 </div>
 
-                {taskImageUrl ? (
+                {taskImage ? (
                   <div className="bg-[#F7E1D7]/45 border border-[#DEDBD2] rounded-xl p-3 space-y-2">
-                    <img
+                    <ResolvedImage
+                      image={taskImage}
                       src={taskImageUrl}
                       alt={`Writing prompt Q${q.number}`}
-                      referrerPolicy="no-referrer"
-                      onClick={() => setZoomedImageUrl(taskImageUrl)}
+                      onClick={() => {
+                        if (taskImageUrl) setZoomedImageUrl(taskImageUrl);
+                      }}
                       className="w-full max-h-[380px] object-contain mx-auto rounded-lg bg-white cursor-zoom-in"
                     />
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => setZoomedImageUrl(taskImageUrl)}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4A5759]/80 hover:text-[#4A5759] cursor-pointer"
-                      >
-                        <Maximize2 className="w-3 h-3" />
-                        Zoom
-                      </button>
-                    </div>
+                    {taskImageUrl ? (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setZoomedImageUrl(taskImageUrl)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4A5759]/80 hover:text-[#4A5759] cursor-pointer"
+                        >
+                          <Maximize2 className="w-3 h-3" />
+                          Zoom
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>

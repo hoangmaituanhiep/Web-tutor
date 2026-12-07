@@ -16,6 +16,7 @@ import {
   saveSubmission,
 } from '../services/dataStore';
 import { resolveMediaUrl } from '../services/mediaStore';
+import { ResolvedImage } from './ResolvedImage';
 import type {
   ExamQuestion,
   ExamTest,
@@ -171,7 +172,11 @@ export const TeacherWritingGrader: React.FC<TeacherWritingGraderProps> = ({
       if (!test?.images || test.images.length === 0) return;
       const map: Record<string, string> = {};
       for (const img of test.images) {
-        const resolved = await resolveMediaUrl(img.url, img.indexedDbKey);
+        const resolved = await resolveMediaUrl(
+          img.url,
+          img.indexedDbKey,
+          img.mediaAssetId
+        );
         if (resolved) map[img.id] = resolved;
       }
       if (active) setPromptImageUrls(map);
@@ -189,6 +194,9 @@ export const TeacherWritingGrader: React.FC<TeacherWritingGraderProps> = ({
   const currentQuestion = questionMap.get(
     currentResult.parentQuestionId || currentResult.questionId
   );
+  const currentImage = currentQuestion?.imageId
+    ? test?.images.find((im) => im.id === currentQuestion.imageId)
+    : undefined;
   const currentImageUrl = currentQuestion?.imageId
     ? promptImageUrls[currentQuestion.imageId]
     : undefined;
@@ -536,13 +544,13 @@ export const TeacherWritingGrader: React.FC<TeacherWritingGraderProps> = ({
                     <p className="text-xs leading-relaxed text-[#4A5759]/90 whitespace-pre-wrap">
                       {currentResult.prompt}
                     </p>
-                    {currentImageUrl ? (
+                    {currentImage ? (
                       <div className="bg-[#F7E1D7]/45 border border-[#DEDBD2] rounded-lg p-2 flex items-center gap-3">
                         <ImageIcon className="w-4 h-4 text-[#4A5759] shrink-0" />
-                        <img
+                        <ResolvedImage
+                          image={currentImage}
                           src={currentImageUrl}
                           alt="Writing prompt diagram"
-                          referrerPolicy="no-referrer"
                           className="max-h-40 object-contain rounded bg-white"
                         />
                       </div>

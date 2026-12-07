@@ -6,15 +6,12 @@ import {
   getFirestore,
   type Firestore,
 } from 'firebase/firestore';
-import { getStorage, type FirebaseStorage } from 'firebase/storage';
 
 /**
- * ExamFlow Firebase Configuration
- * Replace these placeholders with your Firebase Web App credentials
- * (or supply FIREBASE_* environment variables) to enable live
- * Firebase Auth, Firestore, and Cloud Storage.
+ * Web-tutor Firebase Configuration
+ * Uses Firebase Auth and Cloud Firestore (including bucketless media_assets).
  *
- * When placeholders are left untouched, ExamFlow automatically uses
+ * When placeholders are left untouched, Web-tutor automatically uses
  * Local Demo Mode (localStorage + IndexedDB Blob storage).
  */
 export const firebaseConfig = {
@@ -40,7 +37,6 @@ export const isFirebaseConfigured =
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
-let storage: FirebaseStorage | null = null;
 let googleProvider: GoogleAuthProvider | null = null;
 
 if (isFirebaseConfigured) {
@@ -51,11 +47,10 @@ if (isFirebaseConfigured) {
     firebaseConfig.firestoreDatabaseId !== '(default)'
       ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
       : getFirestore(app);
-  storage = getStorage(app);
   googleProvider = new GoogleAuthProvider();
 }
 
-export { app, auth, db, storage, googleProvider };
+export { app, auth, db, googleProvider };
 
 export enum OperationType {
   CREATE = 'create',

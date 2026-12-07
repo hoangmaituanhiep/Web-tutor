@@ -3,6 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      window.addEventListener(
+        'unhandledrejection',
+        function (event) {
+          var reason = event && event.reason;
+          var msg = reason instanceof Error ? reason.message : String(reason || '');
+          if (msg.indexOf('WebSocket closed without opened') !== -1) {
+            event.preventDefault();
+          }
+        },
+        true
+      );
+    </script>
     <title>Web-tutor</title>
     <meta name="description" content="Web-tutor interactive exam and IELTS assessment platform." />
     <meta property="og:title" content="Web-tutor" />

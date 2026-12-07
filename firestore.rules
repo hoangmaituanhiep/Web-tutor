@@ -79,7 +79,25 @@ service cloud.firestore {
         && data.category in ['General English', 'IELTS Reading', 'IELTS Listening', 'Writing', 'Mixed']
         && data.published is bool
         && (!data.keys().hasAny(['screenMonitor']) || data.screenMonitor is map)
+        && data.images is list && data.images.size() <= 50
         && data.sections is list && data.sections.size() <= 30;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll(['id', 'teacherId', 'mimeType', 'dataUrl', 'sizeBytes', 'createdAt'])
+        && data.keys().hasOnly(['id', 'teacherId', 'mimeType', 'dataUrl', 'sizeBytes', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.teacherId)
+        && data.teacherId == request.auth.uid
+        && data.mimeType in ['image/webp', 'image/png', 'image/jpeg']
+        && data.sizeBytes is int
+        && data.sizeBytes > 0
+        && data.sizeBytes <= 716800
+        && data.dataUrl is string
+        && data.dataUrl.size() <= 980000
+        && data.dataUrl.matches('^data:image/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+$')
+        && data.createdAt is string
+        && data.createdAt.size() <= 64;
     }
 
     function isValidSubmission(data) {
@@ -208,6 +226,14 @@ service cloud.firestore {
         isAdmin() ||
         (exists(/databases/$(database)/documents/tests/$(existing().testId)) && get(/databases/$(database)/documents/tests/$(existing().testId)).data.teacherId == request.auth.uid)
       );
+    }
+
+    match /media_assets/{mediaId} {
+      allow get: if isSignedIn() && isValidId(mediaId);
+      allow list: if isSignedIn() && (existing().teacherId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(mediaId) && (isVerifiedTeacher() || isAdmin()) && isValidMediaAsset(incoming()) && incoming().id == mediaId;
+      allow update: if isSignedIn() && isValidId(mediaId) && (isVerifiedTeacher() || isAdmin()) && existing().teacherId == request.auth.uid && isValidMediaAsset(incoming()) && incoming().id == existing().id && incoming().teacherId == existing().teacherId;
+      allow delete: if isSignedIn() && isValidId(mediaId) && (isAdmin() || (isVerifiedTeacher() && existing().teacherId == request.auth.uid));
     }
   }
 }

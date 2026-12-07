@@ -53,6 +53,7 @@ import {
   createDemoTests,
   ensureDemoAudioSeeded,
 } from './demoSeed';
+import { deleteMediaAssetsByIds } from './mediaStore';
 
 const LS_USERS_KEY = 'examflow_demo_users_v1';
 const LS_TEACHER_ACCOUNTS_KEY = 'webtutor_demo_teacher_accounts_v1';
@@ -749,6 +750,16 @@ export function subscribeFirebaseAuth(
   });
 }
 
+function collectTestMediaAssetIds(test?: ExamTest | null): string[] {
+  if (!test) return [];
+  const ids: string[] = [];
+  for (const img of test.images || []) {
+    if (img.mediaAssetId) ids.push(img.mediaAssetId);
+    if (img.indexedDbKey) ids.push(img.indexedDbKey);
+  }
+  return Array.from(new Set(ids));
+}
+
 export async function saveExamTest(
   test: ExamTest,
   useDemoMode: boolean
@@ -757,9 +768,27 @@ export async function saveExamTest(
     ...test,
     updatedAt: new Date().toISOString(),
   });
+  const nextAssetSet = new Set(collectTestMediaAssetIds(updated));
+
   if (!useDemoMode && isFirebaseConfigured && db) {
+    let removedIds: string[] = [];
+    try {
+      const existingSnap = await getDoc(doc(db, 'tests', updated.id));
+      if (existingSnap.exists()) {
+        const existingTest = existingSnap.data() as ExamTest;
+        removedIds = collectTestMediaAssetIds(existingTest).filter(
+          (id) => !nextAssetSet.has(id)
+        );
+      }
+    } catch {
+      // Non-blocking orphan check
+    }
+
     try {
       await setDoc(doc(db, 'tests', updated.id), updated);
+      if (removedIds.length > 0) {
+        void deleteMediaAssetsByIds(removedIds, false);
+      }
       return updated;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `tests/${updated.id}`);
@@ -768,7 +797,13 @@ export async function saveExamTest(
   const tests = readJson<ExamTest[]>(LS_TESTS_KEY, []);
   const idx = tests.findIndex((t) => t.id === updated.id);
   if (idx >= 0) {
+    const removedIds = collectTestMediaAssetIds(tests[idx]).filter(
+      (id) => !nextAssetSet.has(id)
+    );
     tests[idx] = updated;
+    if (removedIds.length > 0) {
+      void deleteMediaAssetsByIds(removedIds, true);
+    }
   } else {
     tests.unshift(updated);
   }
@@ -781,7 +816,20 @@ export async function deleteExamTest(
   testId: string,
   useDemoMode: boolean
 ): Promise<void> {
+  let assetIdsToDelete: string[] = [];
+
   if (!useDemoMode && isFirebaseConfigured && db) {
+    try {
+      const testSnap = await getDoc(doc(db, 'tests', testId));
+      if (testSnap.exists()) {
+        assetIdsToDelete = collectTestMediaAssetIds(
+          testSnap.data() as ExamTest
+        );
+      }
+    } catch {
+      // Non-blocking media lookup
+    }
+
     // Delete child submissions first while parent test doc exists for rule validation
     try {
       while (true) {
@@ -816,9 +864,18 @@ export async function deleteExamTest(
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `tests/${testId}`);
     }
+
+    if (assetIdsToDelete.length > 0) {
+      void deleteMediaAssetsByIds(assetIdsToDelete, false);
+    }
   }
 
   const tests = readJson<ExamTest[]>(LS_TESTS_KEY, []);
+  const localTarget = tests.find((t) => t.id === testId);
+  const localAssets = collectTestMediaAssetIds(localTarget);
+  if (localAssets.length > 0) {
+    void deleteMediaAssetsByIds(localAssets, useDemoMode);
+  }
   writeJson(
     LS_TESTS_KEY,
     tests.filter((t) => t.id !== testId)

@@ -628,12 +628,16 @@ function ExamFlowRoot() {
 
       <main className="relative flex-1">
         {isDashboardView ? (
-          <img
-            src={dashboardBg}
-            alt=""
+          <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20 select-none"
-          />
+            className="pointer-events-none fixed inset-x-0 top-16 bottom-0 z-0 flex items-center justify-center overflow-hidden select-none"
+          >
+            <img
+              src={dashboardBg}
+              alt=""
+              className="w-[60%] h-[60%] object-contain scale-[2] opacity-20 mix-blend-multiply"
+            />
+          </div>
         ) : null}
         <div className="relative z-10">
           {activeView === 'admin_verify' && isAdminUser(user) ? (

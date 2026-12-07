@@ -17,9 +17,51 @@ async function createServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
       appType: 'spa',
     });
+
+    app.use(async (req, res, next) => {
+      if (req.path === '/@vite/client') {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (transformed?.code) {
+            const startMarker =
+              'const transport = normalizeModuleRunnerTransport((() => {';
+            const endMarker = '})());\nlet willUnload = false;';
+            const startIdx = transformed.code.indexOf(startMarker);
+            const endIdx = transformed.code.indexOf(endMarker);
+
+            let safeCode = transformed.code;
+            if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+              safeCode =
+                transformed.code.slice(0, startIdx) +
+                'const transport = normalizeModuleRunnerTransport({ connect() {}, disconnect() {}, send() {} });\nlet willUnload = false;' +
+                transformed.code.slice(endIdx + endMarker.length);
+            }
+
+            safeCode = safeCode.replace(
+              /setupForwardConsoleHandler\s*\(\s*transport\s*,\s*forwardConsole\s*\)\s*;?/g,
+              '/* Console forwarding disabled */'
+            );
+
+            res.setHeader('Content-Type', 'application/javascript');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.status(200).send(safeCode);
+            return;
+          }
+        } catch (err) {
+          console.warn('Failed to patch /@vite/client:', err);
+        }
+      }
+      next();
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');

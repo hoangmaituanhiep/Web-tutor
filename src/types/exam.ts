@@ -170,8 +170,20 @@ export interface DiagramImage {
   label: string;
   url?: string;
   indexedDbKey?: string;
+  mediaAssetId?: string;
+  sourceType?: 'firestore' | 'url' | 'local';
+  sizeBytes?: number;
   fileName: string;
   mimeType: string;
+}
+
+export interface MediaAssetDoc {
+  id: string;
+  teacherId: string;
+  mimeType: string;
+  dataUrl: string;
+  sizeBytes: number;
+  createdAt: string;
 }
 
 export interface ScreenMonitorConfig {

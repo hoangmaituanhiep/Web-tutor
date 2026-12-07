@@ -96,6 +96,20 @@
         "submittedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "testId", "studentId", "studentName", "studentEmail", "violationCount", "gradingStatus", "submittedAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Compressed WebP or PNG exam image stored in Firestore on the free Spark plan",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "mimeType": { "type": "string", "maxLength": 64 },
+        "dataUrl": { "type": "string", "maxLength": 980000 },
+        "sizeBytes": { "type": "integer" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "mimeType", "dataUrl", "sizeBytes", "createdAt"]
     }
   },
   "firestore": {
@@ -118,6 +132,10 @@
     "/submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/Submission" },
       "description": "Student exam submissions and graded scores"
+    },
+    "/media_assets/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Compressed teacher-uploaded diagram and Writing prompt images"
     }
   }
 }

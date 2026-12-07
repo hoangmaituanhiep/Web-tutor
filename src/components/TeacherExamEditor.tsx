@@ -4,6 +4,7 @@ import {
   Copy,
   Headphones,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Plus,
   Save,
@@ -15,10 +16,13 @@ import {
 import { apiFetch } from '../services/apiClient';
 import {
   fileToBase64,
+  formatByteSize,
   getMediaBlobFromIndexedDb,
   resolveMediaUrl,
   uploadExamMedia,
+  validateAndBuildUrlDiagramImage,
 } from '../services/mediaStore';
+import { ResolvedImage } from './ResolvedImage';
 import type {
   AudioTrack,
   DiagramImage,
@@ -76,6 +80,12 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
       : null
   );
   const [copied, setCopied] = useState(false);
+  const [mediaUrlInput, setMediaUrlInput] = useState('');
+  const [questionUrlInputs, setQuestionUrlInputs] = useState<
+    Record<string, string>
+  >({});
+  const [attachingUrl, setAttachingUrl] = useState(false);
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [audioHelperLoading, setAudioHelperLoading] = useState<string | null>(
@@ -278,20 +288,27 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
   ) => {
     if (!files || files.length === 0) return;
     setError(null);
+    setMediaNotice(null);
     try {
       const added: DiagramImage[] = [];
+      let warningMsg: string | undefined;
       for (const file of Array.from(files)) {
         const key = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const stored = await uploadExamMedia(file, 'images', key, useDemoMode);
+        if (stored.warning) warningMsg = stored.warning;
         added.push({
           id: key,
           label: file.name.replace(/\.(png|jpe?g|webp|gif)$/i, ''),
           url: stored.url,
           indexedDbKey: stored.indexedDbKey,
+          mediaAssetId: stored.mediaAssetId,
+          sourceType: stored.sourceType,
+          sizeBytes: stored.sizeBytes,
           fileName: file.name,
-          mimeType: file.type || 'image/png',
+          mimeType: stored.mimeType || file.type || 'image/png',
         });
       }
+      if (warningMsg) setMediaNotice(warningMsg);
       setDraft((prev) => ({
         ...prev,
         images: [...prev.images, ...added],
@@ -314,6 +331,60 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Image upload failed.');
     }
+  };
+
+  const handleAddImageUrl = async (
+    rawUrl: string,
+    linkTarget?: { secId: string; qId: string }
+  ) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    setError(null);
+    setMediaNotice(null);
+    setAttachingUrl(true);
+    try {
+      const urlImage = await validateAndBuildUrlDiagramImage(trimmed);
+      setDraft((prev) => ({
+        ...prev,
+        images: [...prev.images, urlImage],
+        sections: linkTarget
+          ? prev.sections.map((s) =>
+              s.id === linkTarget.secId
+                ? {
+                    ...s,
+                    questions: s.questions.map((q) =>
+                      q.id === linkTarget.qId
+                        ? { ...q, imageId: urlImage.id }
+                        : q
+                    ),
+                  }
+                : s
+            )
+          : prev.sections,
+      }));
+      if (linkTarget) {
+        setQuestionUrlInputs((prev) => ({ ...prev, [linkTarget.qId]: '' }));
+      } else {
+        setMediaUrlInput('');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid image URL.');
+    } finally {
+      setAttachingUrl(false);
+    }
+  };
+
+  const handleRemoveDraftImage = (imgId: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      images: prev.images.filter((im) => im.id !== imgId),
+      sections: prev.sections.map((sec) => ({
+        ...sec,
+        questions: sec.questions.map((q) =>
+          q.imageId === imgId ? { ...q, imageId: undefined } : q
+        ),
+      })),
+    }));
   };
 
   const runAudioHelper = async (
@@ -671,7 +742,10 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                 type="file"
                 multiple
                 accept=".mp3,.wav,.m4a,audio/*"
-                onChange={(e) => handleAddAudioFile(e.target.files)}
+                onChange={(e) => {
+                  void handleAddAudioFile(e.target.files);
+                  e.target.value = '';
+                }}
                 className="hidden"
               />
             </label>
@@ -681,12 +755,46 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                 type="file"
                 multiple
                 accept="image/*"
-                onChange={(e) => handleAddImageFile(e.target.files)}
+                onChange={(e) => {
+                  void handleAddImageFile(e.target.files);
+                  e.target.value = '';
+                }}
                 className="hidden"
               />
             </label>
           </div>
         </div>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="url"
+            value={mediaUrlInput}
+            onChange={(e) => setMediaUrlInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleAddImageUrl(mediaUrlInput);
+              }
+            }}
+            placeholder="Or paste https:// image URL..."
+            className="flex-1 px-3 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/45 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+          />
+          <button
+            type="button"
+            disabled={attachingUrl || !mediaUrlInput.trim()}
+            onClick={() => void handleAddImageUrl(mediaUrlInput)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/60 border border-[#DEDBD2] disabled:opacity-50 rounded-lg cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            Attach URL
+          </button>
+        </div>
+
+        {mediaNotice ? (
+          <div className="p-2.5 bg-[#F7E1D7] border border-[#EDAFB8] rounded-lg text-xs font-medium text-[#4A5759]">
+            {mediaNotice}
+          </div>
+        ) : null}
 
         {draft.audioTracks.length > 0 ? (
           <div className="space-y-2">
@@ -806,14 +914,36 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
         ) : null}
 
         {draft.images.length > 0 ? (
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {draft.images.map((img) => (
               <div
                 key={img.id}
-                className="flex items-center gap-1.5 px-2.5 py-1 bg-[#F7E1D7] border border-[#DEDBD2] rounded-md text-xs text-[#4A5759]"
+                className="p-2 bg-[#F7E1D7]/60 border border-[#DEDBD2] rounded-lg space-y-1.5"
               >
-                <ImageIcon className="w-3.5 h-3.5" />
-                <span>{img.label}</span>
+                <ResolvedImage
+                  image={img}
+                  alt={img.label}
+                  className="w-full h-16 object-contain bg-white rounded"
+                  fallbackClassName="w-full h-16 rounded bg-[#EDAFB8]/20 border border-[#EDAFB8] flex items-center justify-center text-[10px] text-[#4A5759]"
+                />
+                <div className="flex items-center justify-between gap-1 text-xs text-[#4A5759]">
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{img.label}</div>
+                    <div className="text-[10px] font-mono tabular-nums text-[#4A5759]/70">
+                      {img.sourceType === 'url'
+                        ? 'URL'
+                        : formatByteSize(img.sizeBytes) || 'Saved'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveDraftImage(img.id)}
+                    className="p-1 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer shrink-0"
+                    aria-label="Remove image"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1018,22 +1148,39 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                   )}
 
                   {q.type === 'map_labeling' && (
-                    <select
-                      value={q.imageId || ''}
-                      onChange={(e) =>
-                        updateQuestion(sec.id, q.id, {
-                          imageId: e.target.value || undefined,
-                        })
-                      }
-                      className="px-2.5 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
-                    >
-                      <option value="">Attach Image...</option>
-                      {draft.images.map((img) => (
-                        <option key={img.id} value={img.id}>
-                          {img.label}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="space-y-2">
+                      <select
+                        value={q.imageId || ''}
+                        onChange={(e) =>
+                          updateQuestion(sec.id, q.id, {
+                            imageId: e.target.value || undefined,
+                          })
+                        }
+                        className="px-2.5 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                      >
+                        <option value="">Attach Image...</option>
+                        {draft.images.map((img) => (
+                          <option key={img.id} value={img.id}>
+                            {img.label}
+                          </option>
+                        ))}
+                      </select>
+                      {q.imageId ? (
+                        (() => {
+                          const linked = draft.images.find(
+                            (im) => im.id === q.imageId
+                          );
+                          return linked ? (
+                            <ResolvedImage
+                              image={linked}
+                              alt={linked.label}
+                              className="max-h-28 object-contain rounded border border-[#DEDBD2] bg-white p-1"
+                              fallbackClassName="h-16 w-40 rounded bg-[#EDAFB8]/20 border border-[#EDAFB8] flex items-center justify-center text-[10px] text-[#4A5759]"
+                            />
+                          ) : null;
+                        })()
+                      ) : null}
+                    </div>
                   )}
 
                   {q.type === 'sentence_rewrite' && (
@@ -1128,15 +1275,56 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                           <input
                             type="file"
                             accept="image/*"
-                            onChange={(e) =>
-                              handleAddImageFile(e.target.files, {
+                            onChange={(e) => {
+                              void handleAddImageFile(e.target.files, {
                                 secId: sec.id,
                                 qId: q.id,
-                              })
-                            }
+                              });
+                              e.target.value = '';
+                            }}
                             className="hidden"
                           />
                         </label>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="url"
+                          value={questionUrlInputs[q.id] || ''}
+                          onChange={(e) =>
+                            setQuestionUrlInputs((prev) => ({
+                              ...prev,
+                              [q.id]: e.target.value,
+                            }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleAddImageUrl(
+                                questionUrlInputs[q.id] || '',
+                                { secId: sec.id, qId: q.id }
+                              );
+                            }
+                          }}
+                          placeholder="Or paste https:// image URL..."
+                          className="flex-1 px-2.5 py-1 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded placeholder:text-[#4A5759]/45 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1]"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            attachingUrl || !(questionUrlInputs[q.id] || '').trim()
+                          }
+                          onClick={() =>
+                            void handleAddImageUrl(
+                              questionUrlInputs[q.id] || '',
+                              { secId: sec.id, qId: q.id }
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 disabled:opacity-50 rounded cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <Link2 className="w-3 h-3" />
+                          Attach URL
+                        </button>
                       </div>
 
                       {q.imageId ? (
@@ -1144,12 +1332,12 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                           const linked = draft.images.find(
                             (im) => im.id === q.imageId
                           );
-                          return linked?.url ? (
-                            <img
-                              src={linked.url}
+                          return linked ? (
+                            <ResolvedImage
+                              image={linked}
                               alt={linked.label}
-                              referrerPolicy="no-referrer"
                               className="max-h-32 object-contain rounded border border-[#DEDBD2] bg-[#F7E1D7]/30 p-1"
+                              fallbackClassName="h-16 w-40 rounded bg-[#EDAFB8]/20 border border-[#EDAFB8] flex items-center justify-center text-[10px] text-[#4A5759]"
                             />
                           ) : null;
                         })()

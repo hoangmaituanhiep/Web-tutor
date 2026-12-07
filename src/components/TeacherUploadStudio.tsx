@@ -5,6 +5,7 @@ import {
   FileText,
   Headphones,
   Image as ImageIcon,
+  Link2,
   Loader2,
   PenTool,
   Plus,
@@ -14,7 +15,14 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiFetch } from '../services/apiClient';
-import { fileToBase64, uploadExamMedia } from '../services/mediaStore';
+import {
+  deleteMediaAssetsByIds,
+  fileToBase64,
+  formatByteSize,
+  uploadExamMedia,
+  validateAndBuildUrlDiagramImage,
+} from '../services/mediaStore';
+import { ResolvedImage } from './ResolvedImage';
 import type {
   AudioTrack,
   DiagramImage,
@@ -63,6 +71,9 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
 
   const [parsing, setParsing] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [taskUrlInputs, setTaskUrlInputs] = useState<Record<string, string>>({});
+  const [mapImageUrlInput, setMapImageUrlInput] = useState('');
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [writingTasks, setWritingTasks] = useState<
@@ -156,25 +167,63 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
     if (!files || files.length === 0) return;
     setUploadingMedia(true);
     setError(null);
+    setMediaNotice(null);
     try {
       const added: DiagramImage[] = [];
+      let warningMsg: string | undefined;
       for (const file of Array.from(files)) {
         const key = `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const stored = await uploadExamMedia(file, 'images', key, useDemoMode);
+        if (stored.warning) warningMsg = stored.warning;
         added.push({
           id: key,
           label: file.name.replace(/\.(png|jpe?g|webp|gif)$/i, ''),
           url: stored.url,
           indexedDbKey: stored.indexedDbKey,
+          mediaAssetId: stored.mediaAssetId,
+          sourceType: stored.sourceType,
+          sizeBytes: stored.sizeBytes,
           fileName: file.name,
-          mimeType: file.type || 'image/png',
+          mimeType: stored.mimeType || file.type || 'image/png',
         });
       }
+      if (warningMsg) setMediaNotice(warningMsg);
       setImages((prev) => [...prev, ...added]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Image upload failed.');
     } finally {
       setUploadingMedia(false);
+    }
+  };
+
+  const handleMapImageUrlAttach = async () => {
+    const rawUrl = mapImageUrlInput.trim();
+    if (!rawUrl) return;
+    setUploadingMedia(true);
+    setError(null);
+    setMediaNotice(null);
+    try {
+      const urlImage = await validateAndBuildUrlDiagramImage(rawUrl);
+      setImages((prev) => [...prev, urlImage]);
+      setMapImageUrlInput('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid image URL.');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleRemoveImage = (imgId: string) => {
+    const target = images.find((i) => i.id === imgId);
+    setImages((prev) => prev.filter((i) => i.id !== imgId));
+    setWritingTasks((prev) =>
+      prev.map((t) => (t.imageId === imgId ? { ...t, imageId: undefined } : t))
+    );
+    const cleanupIds = [target?.mediaAssetId, target?.indexedDbKey].filter(
+      (id): id is string => Boolean(id)
+    );
+    if (cleanupIds.length > 0) {
+      void deleteMediaAssetsByIds(cleanupIds, useDemoMode);
     }
   };
 
@@ -234,23 +283,94 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
     if (!file) return;
     setUploadingMedia(true);
     setError(null);
+    setMediaNotice(null);
     try {
       const key = `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const stored = await uploadExamMedia(file, 'images', key, useDemoMode);
+      if (stored.warning) setMediaNotice(stored.warning);
       const newImage: DiagramImage = {
         id: key,
         label: file.name.replace(/\.(png|jpe?g|webp|gif)$/i, ''),
         url: stored.url,
         indexedDbKey: stored.indexedDbKey,
+        mediaAssetId: stored.mediaAssetId,
+        sourceType: stored.sourceType,
+        sizeBytes: stored.sizeBytes,
         fileName: file.name,
-        mimeType: file.type || 'image/png',
+        mimeType: stored.mimeType || file.type || 'image/png',
       };
-      setImages((prev) => [...prev, newImage]);
+      const prevTask = writingTasks.find((t) => t.id === taskId);
+      const prevImageId = prevTask?.imageId;
+      const oldImg = prevImageId
+        ? images.find((i) => i.id === prevImageId)
+        : undefined;
+      const stillUsedElsewhere = prevImageId
+        ? writingTasks.some(
+            (t) => t.id !== taskId && t.imageId === prevImageId
+          )
+        : false;
+
+      setImages((prev) => [
+        ...prev.filter((i) => stillUsedElsewhere || i.id !== prevImageId),
+        newImage,
+      ]);
       setWritingTasks((prev) =>
         prev.map((t) => (t.id === taskId ? { ...t, imageId: key } : t))
       );
+
+      if (oldImg && !stillUsedElsewhere) {
+        const oldIds = [oldImg.mediaAssetId, oldImg.indexedDbKey].filter(
+          (id): id is string => Boolean(id)
+        );
+        if (oldIds.length > 0) {
+          void deleteMediaAssetsByIds(oldIds, useDemoMode);
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Image upload failed.');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleTaskImageUrlAttach = async (taskId: string) => {
+    const rawUrl = (taskUrlInputs[taskId] || '').trim();
+    if (!rawUrl) return;
+    setUploadingMedia(true);
+    setError(null);
+    setMediaNotice(null);
+    try {
+      const urlImage = await validateAndBuildUrlDiagramImage(rawUrl);
+      const prevTask = writingTasks.find((t) => t.id === taskId);
+      const prevImageId = prevTask?.imageId;
+      const oldImg = prevImageId
+        ? images.find((i) => i.id === prevImageId)
+        : undefined;
+      const stillUsedElsewhere = prevImageId
+        ? writingTasks.some(
+            (t) => t.id !== taskId && t.imageId === prevImageId
+          )
+        : false;
+
+      setImages((prev) => [
+        ...prev.filter((i) => stillUsedElsewhere || i.id !== prevImageId),
+        urlImage,
+      ]);
+      setWritingTasks((prev) =>
+        prev.map((t) => (t.id === taskId ? { ...t, imageId: urlImage.id } : t))
+      );
+      setTaskUrlInputs((prev) => ({ ...prev, [taskId]: '' }));
+
+      if (oldImg && !stillUsedElsewhere) {
+        const oldIds = [oldImg.mediaAssetId, oldImg.indexedDbKey].filter(
+          (id): id is string => Boolean(id)
+        );
+        if (oldIds.length > 0) {
+          void deleteMediaAssetsByIds(oldIds, useDemoMode);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid image URL.');
     } finally {
       setUploadingMedia(false);
     }
@@ -574,45 +694,89 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
                         className="w-full px-3 py-2 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/50 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
                       />
 
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#B0C4B1]/40 rounded-lg cursor-pointer">
-                          <ImageIcon className="w-3.5 h-3.5" />
-                          {linkedImg ? 'Replace Image' : '+ Optional Image'}
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={(e) =>
-                              handleTaskImageUpload(
-                                task.id,
-                                e.target.files?.[0] || null
-                              )
-                            }
-                            className="hidden"
-                          />
-                        </label>
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#B0C4B1]/40 rounded-lg cursor-pointer shrink-0">
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            {linkedImg ? 'Replace File' : '+ Upload Image'}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => {
+                                void handleTaskImageUpload(
+                                  task.id,
+                                  e.target.files?.[0] || null
+                                );
+                                e.target.value = '';
+                              }}
+                              className="hidden"
+                            />
+                          </label>
 
-                        {linkedImg ? (
-                          <div className="flex items-center gap-2">
-                            {linkedImg.url ? (
-                              <img
-                                src={linkedImg.url}
-                                alt={linkedImg.label}
-                                referrerPolicy="no-referrer"
-                                className="h-10 w-16 object-contain bg-white border border-[#DEDBD2] rounded"
-                              />
-                            ) : null}
+                          <div className="flex items-center gap-1.5 flex-1 min-w-[210px]">
+                            <input
+                              type="url"
+                              value={taskUrlInputs[task.id] || ''}
+                              onChange={(e) =>
+                                setTaskUrlInputs((prev) => ({
+                                  ...prev,
+                                  [task.id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleTaskImageUrlAttach(task.id);
+                                }
+                              }}
+                              placeholder="Or paste https:// image URL..."
+                              className="flex-1 px-2.5 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/45 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                            />
                             <button
                               type="button"
-                              onClick={() =>
-                                setWritingTasks((prev) =>
-                                  prev.map((t) =>
-                                    t.id === task.id
-                                      ? { ...t, imageId: undefined }
-                                      : t
-                                  )
-                                )
+                              disabled={
+                                uploadingMedia ||
+                                !(taskUrlInputs[task.id] || '').trim()
                               }
-                              className="px-2 py-1 text-[11px] font-semibold bg-[#EDAFB8]/60 text-[#4A5759] rounded cursor-pointer"
+                              onClick={() =>
+                                void handleTaskImageUrlAttach(task.id)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 disabled:opacity-50 rounded-lg cursor-pointer shrink-0 whitespace-nowrap"
+                            >
+                              <Link2 className="w-3.5 h-3.5" />
+                              Attach URL
+                            </button>
+                          </div>
+                        </div>
+
+                        {linkedImg ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 p-2 bg-white border border-[#DEDBD2] rounded-lg">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <ResolvedImage
+                                image={linkedImg}
+                                alt={linkedImg.label}
+                                className="h-12 w-20 object-contain bg-[#F7E1D7]/30 border border-[#DEDBD2] rounded shrink-0"
+                                fallbackClassName="h-12 w-20 rounded bg-[#EDAFB8]/20 border border-[#EDAFB8] flex items-center justify-center text-[10px] text-[#4A5759] shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-[#4A5759] truncate">
+                                  {linkedImg.label}
+                                </div>
+                                <div className="text-[11px] font-mono tabular-nums text-[#4A5759]/70">
+                                  {linkedImg.sourceType === 'url'
+                                    ? 'URL'
+                                    : `${(linkedImg.mimeType || 'image').replace('image/', '').toUpperCase()}${
+                                        linkedImg.sizeBytes
+                                          ? ` · ${formatByteSize(linkedImg.sizeBytes)}`
+                                          : ''
+                                      }`}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveImage(linkedImg.id)}
+                              className="px-2 py-1 text-[11px] font-semibold bg-[#EDAFB8]/60 hover:bg-[#EDAFB8] text-[#4A5759] rounded cursor-pointer shrink-0"
                             >
                               Remove
                             </button>
@@ -867,51 +1031,87 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
 
           {/* 3. Map / Diagram Images */}
           <section className="bg-white border border-[#DEDBD2] rounded-xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ImageIcon className="w-4 h-4 text-[#4A5759]" />
                 <h2 className="text-sm font-bold text-[#4A5759]">
-                  Map Images
+                  Map &amp; Prompt Images
                 </h2>
               </div>
-              <label className="px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer transition-colors">
+              <label className="px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer transition-colors shrink-0">
                 + Image
                 <input
                   type="file"
                   multiple
                   accept="image/*"
-                  onChange={(e) => handleImageUpload(e.target.files)}
+                  onChange={(e) => {
+                    void handleImageUpload(e.target.files);
+                    e.target.value = '';
+                  }}
                   className="hidden"
                 />
               </label>
             </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="url"
+                value={mapImageUrlInput}
+                onChange={(e) => setMapImageUrlInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleMapImageUrlAttach();
+                  }
+                }}
+                placeholder="Or paste https:// image URL..."
+                className="flex-1 px-3 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/45 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+              />
+              <button
+                type="button"
+                disabled={uploadingMedia || !mapImageUrlInput.trim()}
+                onClick={() => void handleMapImageUrlAttach()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/60 border border-[#DEDBD2] disabled:opacity-50 rounded-lg cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                Attach URL
+              </button>
+            </div>
+
+            {mediaNotice ? (
+              <div className="p-2.5 bg-[#F7E1D7] border border-[#EDAFB8] rounded-lg text-[11px] font-medium text-[#4A5759]">
+                {mediaNotice}
+              </div>
+            ) : null}
+
             {images.length > 0 ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 {images.map((img) => (
                   <div
                     key={img.id}
-                    className="border border-[#DEDBD2] rounded-lg p-2 bg-[#F7E1D7]/60"
+                    className="border border-[#DEDBD2] rounded-lg p-2 bg-[#F7E1D7]/60 space-y-1.5"
                   >
-                    {img.url ? (
-                      <img
-                        src={img.url}
-                        alt={img.label}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-20 object-contain bg-white rounded"
-                      />
-                    ) : null}
-                    <div className="flex items-center justify-between gap-1 mt-1">
-                      <span className="text-xs text-[#4A5759] truncate">
-                        {img.label}
-                      </span>
+                    <ResolvedImage
+                      image={img}
+                      alt={img.label}
+                      className="w-full h-20 object-contain bg-white rounded"
+                      fallbackClassName="w-full h-20 rounded bg-[#EDAFB8]/20 border border-[#EDAFB8] flex items-center justify-center text-[10px] text-[#4A5759]"
+                    />
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="min-w-0">
+                        <div className="text-xs text-[#4A5759] truncate">
+                          {img.label}
+                        </div>
+                        <div className="text-[10px] font-mono tabular-nums text-[#4A5759]/70">
+                          {img.sourceType === 'url'
+                            ? 'URL'
+                            : formatByteSize(img.sizeBytes) || 'Saved'}
+                        </div>
+                      </div>
                       <button
                         type="button"
-                        onClick={() =>
-                          setImages((prev) =>
-                            prev.filter((i) => i.id !== img.id)
-                          )
-                        }
-                        className="p-0.5 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer"
+                        onClick={() => handleRemoveImage(img.id)}
+                        className="p-0.5 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer shrink-0"
                         aria-label="Remove image"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
