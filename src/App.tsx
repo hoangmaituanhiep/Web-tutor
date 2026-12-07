@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
+import dashboardBg from './assets/background.jpg';
 import { AdminVerificationPanel } from './components/AdminVerificationPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { Navbar, type AppView } from './components/Navbar';
@@ -376,6 +377,12 @@ function ExamFlowRoot() {
     );
   }
 
+  const isDashboardView =
+    !(activeView === 'admin_verify' && isAdminUser(user)) &&
+    !(activeView === 'upload' && user.role === 'teacher') &&
+    !(activeView === 'editor' && user.role === 'teacher' && Boolean(draftTest)) &&
+    !(activeView === 'student_result' && Boolean(activeSubmission));
+
   return (
     <div className="min-h-screen bg-[#DEDBD2] flex flex-col">
       <Navbar
@@ -391,7 +398,7 @@ function ExamFlowRoot() {
       />
 
       {dataError ? (
-        <div className="max-w-[1320px] w-full mx-auto px-6 pt-4">
+        <div className="relative z-10 max-w-[1320px] w-full mx-auto px-6 pt-4">
           <div
             role="alert"
             className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#F7E1D7] border border-[#EDAFB8] text-[#4A5759] text-xs"
@@ -425,82 +432,92 @@ function ExamFlowRoot() {
         </div>
       ) : null}
 
-      <main className="flex-1">
-        {activeView === 'admin_verify' && isAdminUser(user) ? (
-          <AdminVerificationPanel
-            useDemoMode={useDemoMode}
-            onUpdated={() => {
-              void listNotifications(user, useDemoMode)
-                .then(setNotifications)
-                .catch(() => {});
-            }}
+      <main className="relative flex-1">
+        {isDashboardView ? (
+          <img
+            src={dashboardBg}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20 select-none"
           />
-        ) : activeView === 'upload' && user.role === 'teacher' ? (
-          <TeacherUploadStudio
-            user={user}
-            useDemoMode={useDemoMode}
-            onDraftReady={(draft) => {
-              setDraftTest(draft);
-              setActiveView('editor');
-            }}
-            onCancel={() => setActiveView('dashboard')}
-          />
-        ) : activeView === 'editor' &&
-          user.role === 'teacher' &&
-          draftTest ? (
-          <TeacherExamEditor
-            initialDraft={draftTest}
-            useDemoMode={useDemoMode}
-            onSaveTest={handleSaveTest}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        ) : activeView === 'student_result' && activeSubmission ? (
-          <StudentResultView
-            submission={activeSubmission}
-            test={
-              tests.find((t) => t.id === activeSubmission.testId) || activeTest
-            }
-            onBack={() => setActiveView('dashboard')}
-          />
-        ) : user.role === 'teacher' ? (
-          <TeacherDashboard
-            tests={tests}
-            useDemoMode={useDemoMode}
-            loadingTests={loadingData}
-            onCreateNew={() => setActiveView('upload')}
-            onEditTest={(test) => {
-              setDraftTest(test);
-              setActiveView('editor');
-            }}
-            onPreviewTest={(test) => {
-              setActiveTest(test);
-              setActiveView('take_test');
-            }}
-          />
-        ) : (
-          <StudentDashboard
-            user={user}
-            tests={tests}
-            submissions={studentSubmissions}
-            loading={loadingData}
-            onStartTest={(test) => {
-              setActiveTest(test);
-              setActiveView('take_test');
-            }}
-            onViewSubmission={async (sub) => {
-              setActiveSubmission(sub);
-              try {
-                const found =
-                  tests.find((t) => t.id === sub.testId) ||
-                  (await getExamTestById(sub.testId, useDemoMode));
-                setActiveTest(found);
-                setActiveView('student_result');
-              } catch (err) {
-                setDataError(extractReadableError(err));
+        ) : null}
+        <div className="relative z-10">
+          {activeView === 'admin_verify' && isAdminUser(user) ? (
+            <AdminVerificationPanel
+              useDemoMode={useDemoMode}
+              onUpdated={() => {
+                void listNotifications(user, useDemoMode)
+                  .then(setNotifications)
+                  .catch(() => {});
+              }}
+            />
+          ) : activeView === 'upload' && user.role === 'teacher' ? (
+            <TeacherUploadStudio
+              user={user}
+              useDemoMode={useDemoMode}
+              onDraftReady={(draft) => {
+                setDraftTest(draft);
+                setActiveView('editor');
+              }}
+              onCancel={() => setActiveView('dashboard')}
+            />
+          ) : activeView === 'editor' &&
+            user.role === 'teacher' &&
+            draftTest ? (
+            <TeacherExamEditor
+              initialDraft={draftTest}
+              useDemoMode={useDemoMode}
+              onSaveTest={handleSaveTest}
+              onBackToDashboard={() => setActiveView('dashboard')}
+            />
+          ) : activeView === 'student_result' && activeSubmission ? (
+            <StudentResultView
+              submission={activeSubmission}
+              test={
+                tests.find((t) => t.id === activeSubmission.testId) || activeTest
               }
-            }}
-          />
-        )}
+              onBack={() => setActiveView('dashboard')}
+            />
+          ) : user.role === 'teacher' ? (
+            <TeacherDashboard
+              tests={tests}
+              useDemoMode={useDemoMode}
+              loadingTests={loadingData}
+              onCreateNew={() => setActiveView('upload')}
+              onEditTest={(test) => {
+                setDraftTest(test);
+                setActiveView('editor');
+              }}
+              onPreviewTest={(test) => {
+                setActiveTest(test);
+                setActiveView('take_test');
+              }}
+            />
+          ) : (
+            <StudentDashboard
+              user={user}
+              tests={tests}
+              submissions={studentSubmissions}
+              loading={loadingData}
+              onStartTest={(test) => {
+                setActiveTest(test);
+                setActiveView('take_test');
+              }}
+              onViewSubmission={async (sub) => {
+                setActiveSubmission(sub);
+                try {
+                  const found =
+                    tests.find((t) => t.id === sub.testId) ||
+                    (await getExamTestById(sub.testId, useDemoMode));
+                  setActiveTest(found);
+                  setActiveView('student_result');
+                } catch (err) {
+                  setDataError(extractReadableError(err));
+                }
+              }}
+            />
+          )}
+        </div>
       </main>
     </div>
   );

@@ -11,6 +11,7 @@ import {
   Maximize2,
   Send,
   Shield,
+  StickyNote,
   Volume2,
   X,
 } from 'lucide-react';
@@ -55,6 +56,34 @@ const VIOLATION_LABEL: Record<ViolationType, string> = {
   context_menu: 'Right-click blocked',
 };
 
+function renderHighlightedSegment(
+  segment: string,
+  highlights: PassageHighlight[],
+  keyPrefix: string
+): React.ReactNode {
+  const activeQuotes = highlights
+    .map((h) => h.quote)
+    .filter((q) => q.length >= 2 && segment.includes(q));
+  if (activeQuotes.length === 0) return segment;
+
+  const quote = activeQuotes[0];
+  const idx = segment.indexOf(quote);
+  if (idx < 0) return segment;
+  const before = segment.slice(0, idx);
+  const after = segment.slice(idx + quote.length);
+  return (
+    <React.Fragment key={keyPrefix}>
+      {before
+        ? renderHighlightedSegment(before, highlights, `${keyPrefix}-b`)
+        : null}
+      <mark className="passage-highlight">{quote}</mark>
+      {after
+        ? renderHighlightedSegment(after, highlights, `${keyPrefix}-a`)
+        : null}
+    </React.Fragment>
+  );
+}
+
 function renderPassageWithHighlightsAndBlanks(
   text: string,
   highlights: PassageHighlight[],
@@ -63,26 +92,6 @@ function renderPassageWithHighlightsAndBlanks(
   onClickBlank: (qId: string) => void
 ): React.ReactNode {
   const paragraphs = text.split(/\n+/);
-
-  const highlightTextNode = (segment: string, keyPrefix: string): React.ReactNode => {
-    const activeQuotes = highlights
-      .map((h) => h.quote)
-      .filter((q) => q.length >= 2 && segment.includes(q));
-    if (activeQuotes.length === 0) return segment;
-
-    const quote = activeQuotes[0];
-    const idx = segment.indexOf(quote);
-    if (idx < 0) return segment;
-    const before = segment.slice(0, idx);
-    const after = segment.slice(idx + quote.length);
-    return (
-      <React.Fragment key={keyPrefix}>
-        {before ? highlightTextNode(before, `${keyPrefix}-b`) : null}
-        <mark className="passage-highlight">{quote}</mark>
-        {after ? highlightTextNode(after, `${keyPrefix}-a`) : null}
-      </React.Fragment>
-    );
-  };
 
   return paragraphs.map((para, pIdx) => {
     const parts = para.split(/(\{\{\d+\}\})/g);
@@ -112,7 +121,7 @@ function renderPassageWithHighlightsAndBlanks(
           }
           return (
             <React.Fragment key={`${pIdx}-${partIdx}`}>
-              {highlightTextNode(part, `${pIdx}-${partIdx}`)}
+              {renderHighlightedSegment(part, highlights, `${pIdx}-${partIdx}`)}
             </React.Fragment>
           );
         })}
@@ -133,9 +142,30 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
   const [currentQuestionId, setCurrentQuestionId] = useState<string | null>(
     test.sections[0]?.questions[0]?.id || null
   );
+  const highlightsStorageKey = `webtutor_local_highlights_v1:${user.uid}:${test.id}`;
+  const noteStorageKey = `webtutor_local_notes_v1:${user.uid}:${test.id}`;
+
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [flaggedIds, setFlaggedIds] = useState<string[]>([]);
-  const [highlights, setHighlights] = useState<PassageHighlight[]>([]);
+  const [highlights, setHighlights] = useState<PassageHighlight[]>(() => {
+    try {
+      const raw = localStorage.getItem(highlightsStorageKey);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [localNote, setLocalNote] = useState<string>(() => {
+    try {
+      return localStorage.getItem(noteStorageKey) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [highlightMode, setHighlightMode] = useState(false);
+  const [noteOverlayOpen, setNoteOverlayOpen] = useState(false);
   const [navigatorOpen, setNavigatorOpen] = useState(false);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -198,6 +228,23 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
     };
   }, [test.images]);
 
+  // Persist highlights and notes strictly on the student's device (never in database)
+  useEffect(() => {
+    try {
+      localStorage.setItem(highlightsStorageKey, JSON.stringify(highlights));
+    } catch {
+      // ignore storage quota failures
+    }
+  }, [highlights, highlightsStorageKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(noteStorageKey, localNote);
+    } catch {
+      // ignore storage quota failures
+    }
+  }, [localNote, noteStorageKey]);
+
   const performSubmit = useCallback(
     (overrideViolations?: ProctoringViolation[]) => {
       if (submitting) return;
@@ -216,7 +263,8 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
         studentEmail: user.email,
         answers,
         flaggedIds,
-        highlights,
+        // Stored locally on the student's device only; never saved to database
+        highlights: [],
         results: graded.results,
         rawScore: graded.rawScore,
         totalPoints: graded.totalPoints,
@@ -237,7 +285,6 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
       answers,
       user,
       flaggedIds,
-      highlights,
       elapsedSeconds,
       onSubmitted,
     ]
@@ -422,21 +469,34 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
     }, 60);
   };
 
-  const handleHighlightSelection = (sectionId: string) => {
+  const handleHighlightSelection = useCallback((sectionId: string): boolean => {
     const selection = window.getSelection();
-    if (!selection || selection.isCollapsed) return;
+    if (!selection || selection.isCollapsed) return false;
+    const anchorEl =
+      selection.anchorNode instanceof Element
+        ? selection.anchorNode
+        : selection.anchorNode?.parentElement;
+    if (anchorEl?.closest('input, textarea')) return false;
     const selectedText = selection.toString().trim();
-    if (selectedText.length < 2) return;
-    setHighlights((prev) => [
-      ...prev,
-      {
-        id: `hl-${Date.now()}`,
-        sectionId,
-        quote: selectedText,
-      },
-    ]);
+    if (selectedText.length < 2) return false;
+    setHighlights((prev) => {
+      if (
+        prev.some((h) => h.sectionId === sectionId && h.quote === selectedText)
+      ) {
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          id: `hl-${Date.now()}`,
+          sectionId,
+          quote: selectedText,
+        },
+      ];
+    });
     selection.removeAllRanges();
-  };
+    return true;
+  }, []);
 
   const answeredCount = navItems.filter(
     (item) => (answers[item.slotId] || '').trim().length > 0
@@ -448,6 +508,14 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
 
   const currentSection: ExamSection | undefined =
     test.sections[activeSectionIdx];
+
+  const currentSectionHighlights = useMemo(
+    () =>
+      currentSection
+        ? highlights.filter((h) => h.sectionId === currentSection.id)
+        : [],
+    [highlights, currentSection]
+  );
 
   const activeTrack = useMemo(() => {
     if (!currentSection) return undefined;
@@ -611,8 +679,12 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                 </>
               ) : null}
             </div>
-            <p className="text-sm font-medium text-[#4A5759] leading-relaxed">
-              {q.prompt}
+            <p className="text-sm font-medium text-[#4A5759] leading-relaxed select-text">
+              {renderHighlightedSegment(
+                q.prompt,
+                currentSectionHighlights,
+                `q-${q.id}-prompt`
+              )}
             </p>
           </div>
 
@@ -671,7 +743,13 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                   >
                     {String.fromCharCode(65 + oIdx)}
                   </span>
-                  <span>{opt}</span>
+                  <span className="select-text">
+                    {renderHighlightedSegment(
+                      opt,
+                      currentSectionHighlights,
+                      `q-${q.id}-opt-${oIdx}`
+                    )}
+                  </span>
                 </button>
               );
             })}
@@ -779,9 +857,13 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                       return (
                         <td
                           key={cIdx}
-                          className="px-4 py-3 text-[#4A5759]/85 font-medium border-r border-[#DEDBD2] last:border-r-0"
+                          className="px-4 py-3 text-[#4A5759]/85 font-medium border-r border-[#DEDBD2] last:border-r-0 select-text"
                         >
-                          {cell.text}
+                          {renderHighlightedSegment(
+                            cell.text,
+                            currentSectionHighlights,
+                            `q-${q.id}-cell-${rIdx}-${cIdx}`
+                          )}
                         </td>
                       );
                     })}
@@ -1080,7 +1162,19 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
         </div>
       ) : null}
 
-      <main className="flex-1 max-w-[1360px] w-full mx-auto px-6 py-6">
+      <main
+        className="flex-1 max-w-[1360px] w-full mx-auto px-6 pt-6 pb-12"
+        onMouseUp={() => {
+          if (highlightMode && currentSection) {
+            handleHighlightSelection(currentSection.id);
+          }
+        }}
+        onTouchEnd={() => {
+          if (highlightMode && currentSection) {
+            handleHighlightSelection(currentSection.id);
+          }
+        }}
+      >
         {currentSection ? (
           <>
             <div className="mb-5">
@@ -1088,8 +1182,12 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                 {currentSection.title}
               </h2>
               {currentSection.instructions ? (
-                <p className="text-xs text-[#4A5759]/80 mt-0.5">
-                  {currentSection.instructions}
+                <p className="text-xs text-[#4A5759]/80 mt-0.5 select-text">
+                  {renderHighlightedSegment(
+                    currentSection.instructions,
+                    currentSectionHighlights,
+                    `sec-${currentSection.id}-inst`
+                  )}
                 </p>
               ) : null}
             </div>
@@ -1210,6 +1308,128 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
           </>
         ) : null}
       </main>
+
+      {/* Minimalist iOS Fixed Toolbar (~12px height) */}
+      <div
+        role="toolbar"
+        aria-label="Local study tools"
+        className="fixed bottom-2.5 left-1/2 -translate-x-1/2 z-40 h-3 inline-flex items-center gap-1.5 px-2.5 rounded-full bg-white/85 backdrop-blur-md ring-1 ring-[#4A5759]/20 shadow-sm"
+      >
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (currentSection && handleHighlightSelection(currentSection.id)) {
+              return;
+            }
+            setHighlightMode((prev) => !prev);
+          }}
+          title={
+            highlightMode
+              ? 'Highlight mode active (select text to highlight)'
+              : 'Highlight selected text or toggle highlight mode'
+          }
+          className={`h-full inline-flex items-center gap-1 px-1.5 rounded-full text-[9px] leading-none font-semibold tracking-tight transition-colors cursor-pointer ${
+            highlightMode
+              ? 'bg-[#EDAFB8]/75 text-[#4A5759]'
+              : 'text-[#4A5759] hover:bg-[#F7E1D7]/70'
+          }`}
+        >
+          <Highlighter className="w-2.5 h-2.5 shrink-0" />
+          <span>Highlight</span>
+        </button>
+
+        {currentSection && currentSectionHighlights.length > 0 ? (
+          <button
+            type="button"
+            onClick={() =>
+              setHighlights((prev) =>
+                prev.filter((h) => h.sectionId !== currentSection.id)
+              )
+            }
+            title="Clear local highlights in this section"
+            aria-label="Clear local highlights"
+            className="h-full inline-flex items-center px-1 rounded-full text-[#4A5759]/75 hover:text-[#4A5759] hover:bg-[#F7E1D7]/70 transition-colors cursor-pointer"
+          >
+            <Eraser className="w-2.5 h-2.5 shrink-0" />
+          </button>
+        ) : null}
+
+        <span aria-hidden="true" className="w-px h-2 bg-[#4A5759]/20" />
+
+        <button
+          type="button"
+          onClick={() => setNoteOverlayOpen((prev) => !prev)}
+          title="Open local scratchpad note"
+          className={`h-full inline-flex items-center gap-1 px-1.5 rounded-full text-[9px] leading-none font-semibold tracking-tight transition-colors cursor-pointer ${
+            noteOverlayOpen
+              ? 'bg-[#B0C4B1]/70 text-[#4A5759]'
+              : 'text-[#4A5759] hover:bg-[#F7E1D7]/70'
+          }`}
+        >
+          <StickyNote className="w-2.5 h-2.5 shrink-0" />
+          <span>Note</span>
+          {localNote.trim().length > 0 ? (
+            <span
+              aria-hidden="true"
+              className="w-1.5 h-1.5 rounded-full bg-[#4A5759]"
+            />
+          ) : null}
+        </button>
+      </div>
+
+      {/* Local-Only Floating Note Overlay */}
+      {noteOverlayOpen ? (
+        <div
+          role="dialog"
+          aria-label="Local scratchpad note"
+          className="fixed bottom-8 right-4 sm:right-6 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl bg-white/95 backdrop-blur-xl ring-1 ring-[#4A5759]/15 shadow-2xl overflow-hidden select-text"
+        >
+          <div className="px-3.5 py-2.5 bg-[#F7E1D7]/75 border-b border-[#DEDBD2] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <StickyNote className="w-3.5 h-3.5 text-[#4A5759] shrink-0" />
+              <span className="text-xs font-bold text-[#4A5759]">Notes</span>
+              <span className="text-[10px] font-medium text-[#4A5759]/65 truncate">
+                Device only
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {localNote.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setLocalNote('')}
+                  className="text-[11px] font-semibold text-[#4A5759]/75 hover:text-[#4A5759] cursor-pointer"
+                >
+                  Clear
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setNoteOverlayOpen(false)}
+                aria-label="Close note overlay"
+                className="p-0.5 rounded-full text-[#4A5759]/75 hover:text-[#4A5759] hover:bg-[#DEDBD2]/50 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            rows={7}
+            value={localNote}
+            onChange={(e) => setLocalNote(e.target.value)}
+            placeholder="Write notes here (saved locally on your device)..."
+            className="w-full p-3.5 text-sm text-[#4A5759] bg-transparent resize-y focus:outline-none placeholder:text-[#4A5759]/40 select-text"
+          />
+
+          <div className="px-3.5 py-1.5 bg-[#DEDBD2]/25 border-t border-[#DEDBD2]/70 flex items-center justify-between text-[10px] text-[#4A5759]/70">
+            <span>Saved locally</span>
+            <span className="font-mono tabular-nums">
+              {localNote.length} chars
+            </span>
+          </div>
+        </div>
+      ) : null}
 
       {showSubmitModal ? (
         <div className="fixed inset-0 z-50 bg-[#4A5759]/50 flex items-center justify-center p-4">
