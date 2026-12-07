@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
+  BellOff,
   CheckCircle2,
   LogOut,
   Plus,
@@ -9,6 +10,13 @@ import {
 } from 'lucide-react';
 import { isAdminUser } from '../services/dataStore';
 import type { AppNotification, UserProfile } from '../types/exam';
+import {
+  getDeviceNotificationPermission,
+  isDeviceNotificationsEnabled,
+  requestDeviceNotificationPermission,
+  setDeviceNotificationsEnabled,
+} from '../utils/deviceNotifications';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type AppView =
   | 'dashboard'
@@ -24,6 +32,7 @@ interface NavbarProps {
   notifications: AppNotification[];
   onNavigate: (view: AppView) => void;
   onMarkNotificationRead: (id: string) => void;
+  onOpenNotification?: (notif: AppNotification) => void;
   onVerifyFromNotification?: (
     notif: AppNotification,
     approved: boolean
@@ -37,6 +46,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   notifications,
   onNavigate,
   onMarkNotificationRead,
+  onOpenNotification,
   onVerifyFromNotification,
   onSignOut,
 }) => {
@@ -44,6 +54,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isAdmin = isAdminUser(user);
   const [notifOpen, setNotifOpen] = useState(false);
   const [actingId, setActingId] = useState<string | null>(null);
+  const [devicePerm, setDevicePerm] = useState(() =>
+    getDeviceNotificationPermission()
+  );
+  const [deviceAlertsOn, setDeviceAlertsOn] = useState(() =>
+    isDeviceNotificationsEnabled()
+  );
   const dropdownRef = useRef<HTMLDivElement | null>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
@@ -71,6 +87,21 @@ export const Navbar: React.FC<NavbarProps> = ({
     } finally {
       setActingId(null);
     }
+  };
+
+  const handleToggleDeviceAlerts = async () => {
+    const current = getDeviceNotificationPermission();
+    setDevicePerm(current);
+    if (current === 'unsupported' || current === 'denied') return;
+    if (current === 'default') {
+      const next = await requestDeviceNotificationPermission();
+      setDevicePerm(next);
+      setDeviceAlertsOn(next === 'granted');
+      return;
+    }
+    const nextEnabled = !deviceAlertsOn;
+    setDeviceNotificationsEnabled(nextEnabled);
+    setDeviceAlertsOn(nextEnabled);
   };
 
   return (
@@ -162,22 +193,55 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {notifOpen ? (
               <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white text-[#4A5759] border border-[#DEDBD2] rounded-xl shadow-lg overflow-hidden z-50">
-                <div className="px-4 py-3 bg-[#F7E1D7] border-b border-[#DEDBD2] flex items-center justify-between">
+                <div className="px-4 py-3 bg-[#F7E1D7] border-b border-[#DEDBD2] flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold">
                     Notifications ({notifications.length})
                   </span>
-                  {isAdmin ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNotifOpen(false);
-                        onNavigate('admin_verify');
-                      }}
-                      className="text-xs font-semibold underline hover:text-[#4A5759]/80 cursor-pointer"
-                    >
-                      Teacher Table
-                    </button>
-                  ) : null}
+                  <div className="flex items-center gap-2">
+                    {devicePerm !== 'unsupported' ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleDeviceAlerts()}
+                        disabled={devicePerm === 'denied'}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+                          devicePerm === 'denied'
+                            ? 'bg-[#EDAFB8]/60 text-[#4A5759] opacity-80 cursor-not-allowed'
+                            : devicePerm === 'granted' && deviceAlertsOn
+                              ? 'bg-[#B0C4B1] text-[#4A5759]'
+                              : 'bg-white border border-[#DEDBD2] text-[#4A5759] hover:bg-[#DEDBD2]/40'
+                        }`}
+                      >
+                        {devicePerm === 'granted' && deviceAlertsOn ? (
+                          <>
+                            <Bell className="w-3 h-3" />
+                            Alerts On
+                          </>
+                        ) : devicePerm === 'denied' ? (
+                          <>
+                            <BellOff className="w-3 h-3" />
+                            Blocked
+                          </>
+                        ) : (
+                          <>
+                            <Bell className="w-3 h-3" />
+                            Enable Alerts
+                          </>
+                        )}
+                      </button>
+                    ) : null}
+                    {isAdmin ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          onNavigate('admin_verify');
+                        }}
+                        className="text-xs font-semibold underline hover:text-[#4A5759]/80 cursor-pointer"
+                      >
+                        Teacher Table
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
 
                 <div className="max-h-80 overflow-y-auto divide-y divide-[#DEDBD2]">
@@ -191,6 +255,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                         key={notif.id}
                         onClick={() => {
                           if (!notif.read) onMarkNotificationRead(notif.id);
+                          if (onOpenNotification) {
+                            setNotifOpen(false);
+                            onOpenNotification(notif);
+                          }
                         }}
                         className={`px-4 py-3 space-y-2 transition-colors cursor-pointer ${
                           notif.read
@@ -253,6 +321,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             ) : null}
           </div>
+
+          <PWAInstallButton />
 
           {isTeacher ? (
             <button

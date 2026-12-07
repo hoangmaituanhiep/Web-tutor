@@ -46,12 +46,16 @@ interface ServerNotification {
     | 'teacher_verification_request'
     | 'teacher_verified'
     | 'teacher_rejected'
+    | 'writing_submitted'
+    | 'writing_graded'
     | 'info';
   title: string;
   message: string;
   targetUserId?: string;
   targetUserName?: string;
   targetUserEmail?: string;
+  testId?: string;
+  submissionId?: string;
   status: 'pending' | 'approved' | 'rejected' | 'info';
   read: boolean;
   createdAt: string;
@@ -1004,6 +1008,58 @@ export function createApiApp(): express.Express {
     }
   );
 
+  app.post(
+    '/api/notifications/writing',
+    requireCsrfForMutation,
+    requireAuth,
+    (req: Request, res: Response) => {
+      const body = req.body as Partial<ServerNotification>;
+      if (
+        !body.id ||
+        !body.recipientUid ||
+        !body.title ||
+        !body.message ||
+        (body.type !== 'writing_submitted' && body.type !== 'writing_graded')
+      ) {
+        res.status(400).json({ error: 'Invalid writing notification payload.' });
+        return;
+      }
+
+      const notif: ServerNotification = {
+        id: String(body.id).slice(0, 128),
+        recipientEmail: String(body.recipientEmail || '').slice(0, 254),
+        recipientUid: String(body.recipientUid).slice(0, 128),
+        type: body.type,
+        title: String(body.title).slice(0, 160),
+        message: String(body.message).slice(0, 500),
+        targetUserId: body.targetUserId
+          ? String(body.targetUserId).slice(0, 128)
+          : undefined,
+        targetUserName: body.targetUserName
+          ? String(body.targetUserName).slice(0, 120)
+          : undefined,
+        targetUserEmail: body.targetUserEmail
+          ? String(body.targetUserEmail).slice(0, 254)
+          : undefined,
+        testId: body.testId ? String(body.testId).slice(0, 128) : undefined,
+        submissionId: body.submissionId
+          ? String(body.submissionId).slice(0, 128)
+          : undefined,
+        status: body.type === 'writing_graded' ? 'approved' : 'pending',
+        read: false,
+        createdAt:
+          typeof body.createdAt === 'string'
+            ? body.createdAt
+            : new Date().toISOString(),
+      };
+
+      if (!serverNotifications.some((n) => n.id === notif.id)) {
+        serverNotifications.unshift(notif);
+      }
+      res.json({ ok: true, notification: notif });
+    }
+  );
+
   app.get(
     '/api/admin/teachers',
     requireAdmin,
@@ -1160,6 +1216,7 @@ Rules:
    - "listening": for listening / audio sections, form/note/table completion, map/diagram labeling, listening MCQs.
    - "reading": for reading passages paired with MCQ, TFNG, YNNG, matching_headings, or gap_fill.
    - "cloze": for cloze passages with numbered inline blanks {{1}}, {{2}}, etc. paired with cloze_mcq questions.
+   - "writing": for Writing tasks/essays/reports/letters where the student writes an extended response.
    - "focused": for standalone MCQs or sentence_rewrite exercises without a long passage.
 2. Supported question types ONLY:
    - "mcq": standard 4-option multiple choice
@@ -1171,12 +1228,13 @@ Rules:
    - "form_table": IELTS Listening Form/Note/Table completion! Put structured rows in tableRows where each row has cells. Any cell containing a blank must set blankId (e.g. "blank_1"), blankNumber, answerKey (if found in key), wordLimit, and put "{{blank_1}}" in cell.text where the inline input belongs.
    - "map_labeling": IELTS Listening Map/Diagram Labeling (include options like ["A", "B", "C", "D"] or room labels)
    - "sentence_rewrite": original sentence in prompt, optional rewriteKeyword and rewriteStarter.
+   - "writing": Writing essay or report prompt (optional recommendedWords integer, e.g. 150 or 250).
 3. Answer Key Extraction:
    - Scan both inline answers and any Answer Key section at the end of the file.
    - If multiple acceptable variants exist (e.g., "15 or fifteen", "colour/color"), format as slash-separated string like "15 / fifteen".
    - Set hasAnswerKey to true if at least one question has an answer key extracted, otherwise false.
 4. Preserve full reading passages accurately in section.passageTitle and section.passageText.
-5. Assign sequential question numbers starting at 1, and default points to 1 (or 2 for sentence_rewrite if appropriate).`;
+5. Assign sequential question numbers starting at 1, and default points to 1 (or 2 for sentence_rewrite, 9 for writing if IELTS).`;
 
         const parts: Array<
           { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -1220,7 +1278,7 @@ Rules:
                       instructions: { type: Type.STRING },
                       layoutType: {
                         type: Type.STRING,
-                        enum: ['listening', 'reading', 'cloze', 'focused'],
+                        enum: ['listening', 'reading', 'cloze', 'writing', 'focused'],
                       },
                       passageTitle: { type: Type.STRING },
                       passageText: { type: Type.STRING },
@@ -1243,11 +1301,13 @@ Rules:
                                 'form_table',
                                 'map_labeling',
                                 'sentence_rewrite',
+                                'writing',
                               ],
                             },
                             prompt: { type: Type.STRING },
                             wordLimit: { type: Type.INTEGER },
                             wordLimitText: { type: Type.STRING },
+                            recommendedWords: { type: Type.INTEGER },
                             options: {
                               type: Type.ARRAY,
                               items: { type: Type.STRING },

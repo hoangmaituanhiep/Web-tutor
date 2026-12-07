@@ -1181,6 +1181,16 @@ export function subscribeStudentRealtime(params: {
       .filter((s) => s.studentId === user.uid)
       .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
     onSubmissions(localSubs);
+
+    const localNotifs = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, [])
+      .filter(
+        (n) =>
+          n.recipientUid === user.uid ||
+          (n.recipientEmail &&
+            n.recipientEmail.toLowerCase() === user.email.toLowerCase())
+      )
+      .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
+    onNotifications(localNotifs);
   };
 
   syncLocal();
@@ -1586,4 +1596,268 @@ export async function markNotificationAsRead(
     n.id === notificationId ? { ...n, read: true } : n
   );
   writeJson(LS_NOTIFICATIONS_KEY, updated);
+  notifyDemoStoreChanged();
 }
+
+export function subscribeTeacherRealtime(params: {
+  user: UserProfile;
+  useDemoMode: boolean;
+  selectedTestId?: string | null;
+  onNotifications: (notifications: AppNotification[]) => void;
+  onSubmissionsForTest?: (submissions: Submission[]) => void;
+  onError?: (err: Error) => void;
+}): () => void {
+  const {
+    user,
+    useDemoMode,
+    selectedTestId,
+    onNotifications,
+    onSubmissionsForTest,
+    onError,
+  } = params;
+  const isAdmin = isAdminUser(user);
+
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    const uidNotifsQuery = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', user.uid),
+      limit(30)
+    );
+    const adminNotifsQuery = isAdmin
+      ? query(
+          collection(db, 'notifications'),
+          where('recipientEmail', '==', ADMIN_EMAIL),
+          limit(50)
+        )
+      : null;
+
+    let uidNotifs: AppNotification[] = [];
+    let adminNotifs: AppNotification[] = [];
+
+    const emitMergedNotifs = () => {
+      const byId = new Map<string, AppNotification>();
+      for (const n of uidNotifs) byId.set(n.id, n);
+      for (const n of adminNotifs) byId.set(n.id, n);
+      onNotifications(
+        Array.from(byId.values()).sort((a, b) =>
+          compareDescTimestamp(a.createdAt, b.createdAt)
+        )
+      );
+    };
+
+    const unsubUidNotifs = onSnapshot(
+      uidNotifsQuery,
+      (snap) => {
+        uidNotifs = snap.docs.map((d) => d.data() as AppNotification);
+        emitMergedNotifs();
+      },
+      (err) => {
+        if (!isPermissionDeniedError(err)) {
+          onError?.(
+            formatRealtimeFirestoreError(err, OperationType.LIST, 'notifications')
+          );
+        }
+      }
+    );
+
+    const unsubAdminNotifs = adminNotifsQuery
+      ? onSnapshot(
+          adminNotifsQuery,
+          (snap) => {
+            adminNotifs = snap.docs.map((d) => d.data() as AppNotification);
+            emitMergedNotifs();
+          },
+          (err) => {
+            if (!isPermissionDeniedError(err)) {
+              onError?.(
+                formatRealtimeFirestoreError(
+                  err,
+                  OperationType.LIST,
+                  'notifications'
+                )
+              );
+            }
+          }
+        )
+      : () => {};
+
+    let unsubSubs: () => void = () => {};
+    if (selectedTestId && onSubmissionsForTest) {
+      const subsQuery = query(
+        collection(db, 'submissions'),
+        where('testId', '==', selectedTestId),
+        limit(100)
+      );
+      unsubSubs = onSnapshot(
+        subsQuery,
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as Submission)
+            .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
+          onSubmissionsForTest(items);
+        },
+        (err) => {
+          if (!isPermissionDeniedError(err)) {
+            onError?.(
+              formatRealtimeFirestoreError(
+                err,
+                OperationType.LIST,
+                'submissions'
+              )
+            );
+          }
+        }
+      );
+    }
+
+    return () => {
+      unsubUidNotifs();
+      unsubAdminNotifs();
+      unsubSubs();
+    };
+  }
+
+  const syncLocal = () => {
+    const localNotifs = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, [])
+      .filter((n) =>
+        isAdmin
+          ? n.recipientUid === user.uid ||
+            n.recipientEmail.toLowerCase() === ADMIN_EMAIL
+          : n.recipientUid === user.uid ||
+            n.recipientEmail.toLowerCase() === user.email.toLowerCase()
+      )
+      .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
+    onNotifications(localNotifs);
+
+    if (selectedTestId && onSubmissionsForTest) {
+      const localSubs = readJson<Submission[]>(LS_SUBMISSIONS_KEY, [])
+        .filter((s) => s.testId === selectedTestId)
+        .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
+      onSubmissionsForTest(localSubs);
+    }
+  };
+
+  syncLocal();
+
+  const onStorage = (e: StorageEvent) => {
+    if (
+      !e.key ||
+      e.key === LS_NOTIFICATIONS_KEY ||
+      e.key === LS_SUBMISSIONS_KEY
+    ) {
+      syncLocal();
+    }
+  };
+  const onDemoEvent = () => syncLocal();
+
+  window.addEventListener('storage', onStorage);
+  window.addEventListener(DEMO_SYNC_EVENT, onDemoEvent);
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel(DEMO_SYNC_CHANNEL);
+    channel.onmessage = () => syncLocal();
+  }
+
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener(DEMO_SYNC_EVENT, onDemoEvent);
+    channel?.close();
+  };
+}
+
+async function saveAppNotification(
+  notif: AppNotification,
+  useDemoMode: boolean
+): Promise<void> {
+  const cleanNotif = stripUndefinedDeep(notif);
+
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    try {
+      await setDoc(doc(db, 'notifications', cleanNotif.id), cleanNotif);
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          '[Firestore] Missing permissions to create notification in Firestore; deploy updated firestore.rules.'
+        );
+      } else {
+        handleFirestoreError(
+          err,
+          OperationType.WRITE,
+          `notifications/${cleanNotif.id}`
+        );
+      }
+    }
+  }
+
+  try {
+    await apiFetch('/api/notifications/writing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cleanNotif),
+    });
+  } catch {
+    // Non-blocking fallback
+  }
+
+  const list = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, []);
+  if (!list.some((n) => n.id === cleanNotif.id)) {
+    list.unshift(cleanNotif);
+    writeJson(LS_NOTIFICATIONS_KEY, list);
+    notifyDemoStoreChanged();
+  }
+}
+
+export async function createWritingSubmissionNotification(params: {
+  test: ExamTest;
+  submission: Submission;
+  useDemoMode: boolean;
+}): Promise<void> {
+  const { test, submission, useDemoMode } = params;
+  if (!test.teacherId) return;
+  const now = new Date().toISOString();
+  const notif: AppNotification = {
+    id: `notif_wsub_${submission.id}`,
+    recipientEmail: test.teacherEmail || '',
+    recipientUid: test.teacherId,
+    type: 'writing_submitted',
+    title: 'New Writing Submission',
+    message: `${submission.studentName} submitted "${test.title}" for grading.`,
+    targetUserId: submission.studentId,
+    targetUserName: submission.studentName,
+    targetUserEmail: submission.studentEmail,
+    testId: test.id,
+    submissionId: submission.id,
+    status: 'pending',
+    read: false,
+    createdAt: now,
+  };
+  await saveAppNotification(notif, useDemoMode);
+}
+
+export async function createWritingGradedNotification(params: {
+  submission: Submission;
+  useDemoMode: boolean;
+}): Promise<void> {
+  const { submission, useDemoMode } = params;
+  if (!submission.studentId) return;
+  const now = new Date().toISOString();
+  const notif: AppNotification = {
+    id: `notif_wgrade_${submission.id}_${Date.now()}`,
+    recipientEmail: submission.studentEmail || '',
+    recipientUid: submission.studentId,
+    type: 'writing_graded',
+    title: 'Writing Graded & Reviewed',
+    message: `Your teacher graded "${submission.testTitle}" (${submission.scaledScore}/${submission.maxScale}) with comments and edits.`,
+    targetUserId: submission.studentId,
+    targetUserName: submission.studentName,
+    targetUserEmail: submission.studentEmail,
+    testId: submission.testId,
+    submissionId: submission.id,
+    status: 'approved',
+    read: false,
+    createdAt: now,
+  };
+  await saveAppNotification(notif, useDemoMode);
+}
+

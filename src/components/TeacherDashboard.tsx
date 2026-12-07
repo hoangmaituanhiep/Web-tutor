@@ -18,14 +18,24 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../services/apiClient';
-import { listSubmissionsForTest, saveSubmission } from '../services/dataStore';
-import type { ExamTest, QuestionResult, Submission } from '../types/exam';
+import {
+  listSubmissionsForTest,
+  saveSubmission,
+  subscribeTeacherRealtime,
+} from '../services/dataStore';
+import type {
+  ExamTest,
+  QuestionResult,
+  Submission,
+  UserProfile,
+} from '../types/exam';
 import {
   exportSubmissionsToCsv,
   formatDuration,
   formatScoreValue,
   recalculateSubmissionTotals,
 } from '../utils/grading';
+import { TeacherWritingGrader } from './TeacherWritingGrader';
 
 function extractReadableError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
@@ -41,9 +51,11 @@ function extractReadableError(err: unknown): string {
 }
 
 interface TeacherDashboardProps {
+  user?: UserProfile;
   tests: ExamTest[];
   useDemoMode: boolean;
   loadingTests?: boolean;
+  focusTestId?: string | null;
   onCreateNew: () => void;
   onEditTest: (test: ExamTest) => void;
   onPreviewTest: (test: ExamTest) => void;
@@ -51,16 +63,18 @@ interface TeacherDashboardProps {
 }
 
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
+  user,
   tests,
   useDemoMode,
   loadingTests = false,
+  focusTestId = null,
   onCreateNew,
   onEditTest,
   onPreviewTest,
   onDeleteTest,
 }) => {
   const [selectedTestId, setSelectedTestId] = useState<string | null>(
-    tests[0]?.id || null
+    focusTestId || tests[0]?.id || null
   );
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [loadingSubs, setLoadingSubs] = useState(false);
@@ -68,6 +82,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [reloadSeq, setReloadSeq] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [inspectingSub, setInspectingSub] = useState<Submission | null>(null);
+  const [gradingWritingSub, setGradingWritingSub] =
+    useState<Submission | null>(null);
   const [violationLogSub, setViolationLogSub] = useState<Submission | null>(
     null
   );
@@ -76,6 +92,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [testToDelete, setTestToDelete] = useState<ExamTest | null>(null);
   const [deletingTest, setDeletingTest] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (focusTestId) {
+      setSelectedTestId(focusTestId);
+    }
+  }, [focusTestId]);
 
   const selectedTest = tests.find((t) => t.id === selectedTestId) || tests[0];
 
@@ -103,10 +125,27 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
     void loadSubmissions();
 
+    let unsubscribe: (() => void) | undefined;
+    if (user) {
+      unsubscribe = subscribeTeacherRealtime({
+        user,
+        useDemoMode,
+        selectedTestId: selectedTest.id,
+        onNotifications: () => {},
+        onSubmissionsForTest: (liveSubs) => {
+          if (active) {
+            setSubmissions(liveSubs);
+            setLoadingSubs(false);
+          }
+        },
+      });
+    }
+
     return () => {
       active = false;
+      unsubscribe?.();
     };
-  }, [selectedTest?.id, useDemoMode, reloadSeq]);
+  }, [selectedTest?.id, useDemoMode, reloadSeq, user]);
 
   const handleCopyShareLink = (testId: string) => {
     const url = `${window.location.origin}/?testId=${testId}`;
@@ -124,6 +163,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       await onDeleteTest(testToDelete);
       if (inspectingSub?.testId === targetId) {
         setInspectingSub(null);
+      }
+      if (gradingWritingSub?.testId === targetId) {
+        setGradingWritingSub(null);
       }
       if (violationLogSub?.testId === targetId) {
         setViolationLogSub(null);
@@ -489,6 +531,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 <tbody>
                   {submissions.map((sub) => {
                     const vCount = sub.violationCount ?? 0;
+                    const hasWriting = sub.results.some(
+                      (r) => r.questionType === 'writing'
+                    );
                     return (
                       <tr
                         key={sub.id}
@@ -545,12 +590,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              setInspectingSub(sub);
                               setVerifyError(null);
+                              if (hasWriting) {
+                                setGradingWritingSub(sub);
+                              } else {
+                                setInspectingSub(sub);
+                              }
                             }}
-                            className="px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-md cursor-pointer"
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                              hasWriting
+                                ? 'text-white bg-[#4A5759] hover:bg-[#4A5759]/90'
+                                : 'text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85'
+                            }`}
                           >
-                            Inspect
+                            {hasWriting ? 'Grade Writing' : 'Inspect'}
                           </button>
                         </td>
                       </tr>
@@ -866,6 +919,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             </div>
           </div>
         </div>
+      ) : null}
+      {gradingWritingSub ? (
+        <TeacherWritingGrader
+          test={selectedTest}
+          submission={gradingWritingSub}
+          useDemoMode={useDemoMode}
+          onClose={() => setGradingWritingSub(null)}
+          onSaved={(updated) => {
+            setSubmissions((prev) =>
+              prev.map((s) => (s.id === updated.id ? updated : s))
+            );
+            setGradingWritingSub(null);
+          }}
+        />
       ) : null}
     </div>
   );

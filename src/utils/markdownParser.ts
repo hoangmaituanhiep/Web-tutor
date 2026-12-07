@@ -78,6 +78,9 @@ function mapSectionType(rawType: string): {
   if (normalized === 'rewrite') {
     return { layoutType: 'focused', defaultQuestionType: 'sentence_rewrite' };
   }
+  if (normalized === 'writing') {
+    return { layoutType: 'writing', defaultQuestionType: 'writing' };
+  }
   return { layoutType: 'focused', defaultQuestionType: 'mcq' };
 }
 
@@ -219,11 +222,12 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
       hasAnswerKey = true;
     }
 
-    // If question has no options and isn't rewrite/form_table, make it gap_fill
+    // If question has no options and isn't rewrite/form_table/writing, make it gap_fill
     if (
       (!q.options || q.options.length === 0) &&
       q.type !== 'sentence_rewrite' &&
-      q.type !== 'form_table'
+      q.type !== 'form_table' &&
+      q.type !== 'writing'
     ) {
       q.type = 'gap_fill';
     }
@@ -283,7 +287,9 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
             ? 'Listen and answer.'
             : mapped.layoutType === 'reading' || mapped.layoutType === 'cloze'
               ? 'Read and answer.'
-              : 'Answer all items.',
+              : mapped.layoutType === 'writing'
+                ? 'Read the writing prompt carefully and write your response.'
+                : 'Answer all items.',
         layoutType: mapped.layoutType,
         passageTitle:
           mapped.layoutType === 'reading' || mapped.layoutType === 'cloze'
@@ -382,6 +388,17 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
     const expMatch = /^Explanation:\s*(.+)$/i.exec(line);
     if (expMatch && currentQuestion) {
       currentQuestion.explanation = expMatch[1].trim();
+      continue;
+    }
+
+    // TargetWords / MinWords: ...
+    const minWordsMatch = /^(?:TargetWords|MinWords):\s*(\d+)/i.exec(line);
+    if (minWordsMatch && currentQuestion) {
+      const target = Number(minWordsMatch[1]);
+      if (Number.isFinite(target) && target > 0) {
+        currentQuestion.recommendedWords = target;
+        currentQuestion.minWords = target;
+      }
       continue;
     }
 

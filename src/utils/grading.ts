@@ -123,9 +123,9 @@ export function gradeSubmission(
         const expected = slot.answerKey.trim();
         maxTotal += slot.points;
 
-        if (!test.hasAnswerKey || !expected) {
+        if (!test.hasAnswerKey || !expected || q.type === 'writing') {
           hasPending = true;
-          results.push({
+          const baseResult: QuestionResult = {
             questionId: slot.slotId,
             parentQuestionId: q.id,
             label: slot.label,
@@ -137,7 +137,22 @@ export function gradeSubmission(
             earnedPoints: 0,
             maxPoints: slot.points,
             explanation: q.explanation,
-          });
+          };
+          if (q.type === 'writing') {
+            baseResult.wordCount = countWords(studentAnswer);
+            baseResult.revisedText = studentAnswer;
+            baseResult.annotations = [];
+            baseResult.rubricMode = q.writingRubric?.mode || 'single';
+            baseResult.rubricScores = (q.writingRubric?.criteria || []).map(
+              (c) => ({
+                id: c.id,
+                label: c.label,
+                score: 0,
+                maxPoints: c.maxPoints || test.maxScale,
+              })
+            );
+          }
+          results.push(baseResult);
           continue;
         }
 

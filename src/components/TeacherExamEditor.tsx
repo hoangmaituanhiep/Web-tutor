@@ -30,7 +30,9 @@ import type {
   QuestionType,
   SectionLayoutType,
   TestCategory,
+  WritingRubricMode,
 } from '../types/exam';
+import { createDefaultWritingRubric } from '../utils/writingDiff';
 
 interface TeacherExamEditorProps {
   initialDraft: ExamTest;
@@ -49,6 +51,7 @@ const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   form_table: 'Form / Table',
   map_labeling: 'Map Label',
   sentence_rewrite: 'Rewrite',
+  writing: 'Writing',
 };
 
 export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
@@ -131,11 +134,12 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
 
   const addSection = () => {
     const idx = draft.sections.length + 1;
+    const isWriting = draft.category === 'Writing';
     const newSec: ExamSection = {
       id: `sec-${Date.now()}-${idx}`,
-      title: `Section ${idx}`,
-      instructions: 'Answer all items.',
-      layoutType: 'focused',
+      title: isWriting ? `Task ${idx}` : `Section ${idx}`,
+      instructions: isWriting ? 'Write your response.' : 'Answer all items.',
+      layoutType: isWriting ? 'writing' : 'focused',
       questions: [],
     };
     updateDraft({ sections: [...draft.sections, newSec] });
@@ -160,14 +164,29 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
       number: nextNum,
       type: qType,
       prompt:
-        qType === 'sentence_rewrite'
-          ? 'Original: "..."'
-          : qType === 'form_table'
-            ? 'Complete table.'
-            : 'Question prompt',
-      points: qType === 'sentence_rewrite' ? 2 : 1,
+        qType === 'writing'
+          ? 'Write an essay or response on the topic.'
+          : qType === 'sentence_rewrite'
+            ? 'Original: "..."'
+            : qType === 'form_table'
+              ? 'Complete table.'
+              : 'Question prompt',
+      points:
+        qType === 'writing'
+          ? Math.max(1, draft.maxScale || 9)
+          : qType === 'sentence_rewrite'
+            ? 2
+            : 1,
       answerKey: '',
     };
+
+    if (qType === 'writing') {
+      baseQ.recommendedWords = 250;
+      baseQ.writingRubric = createDefaultWritingRubric(
+        'single',
+        Math.max(1, draft.maxScale || 9)
+      );
+    }
 
     if (qType === 'mcq' || qType === 'cloze_mcq' || qType === 'map_labeling') {
       baseQ.options = ['Option A', 'Option B', 'Option C', 'Option D'];
@@ -253,7 +272,10 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
     }
   };
 
-  const handleAddImageFile = async (files: FileList | null) => {
+  const handleAddImageFile = async (
+    files: FileList | null,
+    linkTarget?: { secId: string; qId: string }
+  ) => {
     if (!files || files.length === 0) return;
     setError(null);
     try {
@@ -270,7 +292,25 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
           mimeType: file.type || 'image/png',
         });
       }
-      updateDraft({ images: [...draft.images, ...added] });
+      setDraft((prev) => ({
+        ...prev,
+        images: [...prev.images, ...added],
+        sections:
+          linkTarget && added[0]
+            ? prev.sections.map((s) =>
+                s.id === linkTarget.secId
+                  ? {
+                      ...s,
+                      questions: s.questions.map((q) =>
+                        q.id === linkTarget.qId
+                          ? { ...q, imageId: added[0].id }
+                          : q
+                      ),
+                    }
+                  : s
+              )
+            : prev.sections,
+      }));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Image upload failed.');
     }
@@ -478,6 +518,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
             <option value="General English">General English</option>
             <option value="IELTS Reading">IELTS Reading</option>
             <option value="IELTS Listening">IELTS Listening</option>
+            <option value="Writing">Writing</option>
             <option value="Mixed">Mixed</option>
           </select>
         </div>
@@ -814,6 +855,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                   <option value="listening">Listening</option>
                   <option value="reading">Split Reading</option>
                   <option value="cloze">Split Cloze</option>
+                  <option value="writing">Writing Split</option>
                   <option value="focused">Focused</option>
                 </select>
 
@@ -1040,7 +1082,222 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                     />
                   )}
 
-                  {q.type === 'form_table' && q.tableRows ? (
+                  {q.type === 'writing' ? (
+                    <div className="space-y-3 bg-white border border-[#DEDBD2] rounded-lg p-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex items-center gap-2">
+                          <label className="text-xs font-semibold text-[#4A5759]">
+                            Target words
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={10}
+                            value={q.recommendedWords ?? 0}
+                            onChange={(e) =>
+                              updateQuestion(sec.id, q.id, {
+                                recommendedWords:
+                                  Number(e.target.value) > 0
+                                    ? Number(e.target.value)
+                                    : undefined,
+                              })
+                            }
+                            className="w-20 px-2 py-1 text-xs font-mono tabular-nums text-[#4A5759] bg-white border border-[#DEDBD2] rounded"
+                          />
+                        </div>
+
+                        <select
+                          value={q.imageId || ''}
+                          onChange={(e) =>
+                            updateQuestion(sec.id, q.id, {
+                              imageId: e.target.value || undefined,
+                            })
+                          }
+                          className="px-2.5 py-1 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded"
+                        >
+                          <option value="">No Prompt Image</option>
+                          {draft.images.map((img) => (
+                            <option key={img.id} value={img.id}>
+                              {img.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <label className="px-2.5 py-1 text-xs font-semibold text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/50 rounded cursor-pointer">
+                          + Upload Image
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) =>
+                              handleAddImageFile(e.target.files, {
+                                secId: sec.id,
+                                qId: q.id,
+                              })
+                            }
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      {q.imageId ? (
+                        (() => {
+                          const linked = draft.images.find(
+                            (im) => im.id === q.imageId
+                          );
+                          return linked?.url ? (
+                            <img
+                              src={linked.url}
+                              alt={linked.label}
+                              referrerPolicy="no-referrer"
+                              className="max-h-32 object-contain rounded border border-[#DEDBD2] bg-[#F7E1D7]/30 p-1"
+                            />
+                          ) : null;
+                        })()
+                      ) : null}
+
+                      <div className="space-y-2 pt-2 border-t border-[#DEDBD2]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#4A5759]">
+                            Rubric
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {(
+                              [
+                                ['single', 'Single'],
+                                ['ielts', 'IELTS 4'],
+                                ['custom', 'Custom'],
+                              ] as const
+                            ).map(([mode, label]) => {
+                              const currentMode: WritingRubricMode =
+                                q.writingRubric?.mode || 'single';
+                              return (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  onClick={() =>
+                                    updateQuestion(sec.id, q.id, {
+                                      writingRubric: createDefaultWritingRubric(
+                                        mode,
+                                        q.points || draft.maxScale || 9
+                                      ),
+                                    })
+                                  }
+                                  className={`px-2.5 py-1 text-xs font-semibold rounded border cursor-pointer ${
+                                    currentMode === mode
+                                      ? 'bg-[#4A5759] border-[#4A5759] text-white'
+                                      : 'bg-white border-[#DEDBD2] text-[#4A5759] hover:bg-[#F7E1D7]'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {q.writingRubric?.mode === 'custom' ? (
+                          <div className="space-y-1.5 p-2.5 bg-[#F7E1D7]/45 rounded-lg">
+                            {q.writingRubric.criteria.map((crit, cIdx) => (
+                              <div
+                                key={crit.id}
+                                className="flex items-center gap-2"
+                              >
+                                <input
+                                  type="text"
+                                  value={crit.label}
+                                  onChange={(e) => {
+                                    const next = q.writingRubric!.criteria.map(
+                                      (c, ci) =>
+                                        ci === cIdx
+                                          ? { ...c, label: e.target.value }
+                                          : c
+                                    );
+                                    updateQuestion(sec.id, q.id, {
+                                      writingRubric: {
+                                        mode: 'custom',
+                                        criteria: next,
+                                      },
+                                    });
+                                  }}
+                                  className="flex-1 px-2 py-1 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded"
+                                />
+                                <input
+                                  type="number"
+                                  min={1}
+                                  step={0.5}
+                                  value={crit.maxPoints}
+                                  onChange={(e) => {
+                                    const next = q.writingRubric!.criteria.map(
+                                      (c, ci) =>
+                                        ci === cIdx
+                                          ? {
+                                              ...c,
+                                              maxPoints: Math.max(
+                                                1,
+                                                Number(e.target.value) || 1
+                                              ),
+                                            }
+                                          : c
+                                    );
+                                    updateQuestion(sec.id, q.id, {
+                                      writingRubric: {
+                                        mode: 'custom',
+                                        criteria: next,
+                                      },
+                                    });
+                                  }}
+                                  className="w-16 px-2 py-1 text-xs font-mono tabular-nums text-[#4A5759] bg-white border border-[#DEDBD2] rounded"
+                                />
+                                {q.writingRubric!.criteria.length > 1 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next =
+                                        q.writingRubric!.criteria.filter(
+                                          (_, ci) => ci !== cIdx
+                                        );
+                                      updateQuestion(sec.id, q.id, {
+                                        writingRubric: {
+                                          mode: 'custom',
+                                          criteria: next,
+                                        },
+                                      });
+                                    }}
+                                    className="p-1 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer"
+                                    aria-label="Remove criterion"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : null}
+                              </div>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = [
+                                  ...(q.writingRubric?.criteria || []),
+                                  {
+                                    id: `crit-${Date.now()}`,
+                                    label: `Criterion ${(q.writingRubric?.criteria.length || 0) + 1}`,
+                                    maxPoints: q.points || draft.maxScale || 9,
+                                  },
+                                ];
+                                updateQuestion(sec.id, q.id, {
+                                  writingRubric: {
+                                    mode: 'custom',
+                                    criteria: next,
+                                  },
+                                });
+                              }}
+                              className="text-xs font-semibold text-[#4A5759] hover:underline cursor-pointer"
+                            >
+                              + Criterion
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : q.type === 'form_table' && q.tableRows ? (
                     <div className="space-y-2 bg-white border border-[#DEDBD2] rounded-lg p-3">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-[#4A5759]">

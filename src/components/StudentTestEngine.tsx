@@ -170,6 +170,7 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
+  const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(
     test.timerMinutes ? test.timerMinutes * 60 : null
@@ -903,8 +904,172 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
               placeholder={
                 q.rewriteStarter ? `${q.rewriteStarter} ...` : 'Rewrite...'
               }
-              className="w-full px-3.5 py-2.5 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/45 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+              className="w-full px-3.5 py-2.5 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/45 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759] select-text"
             />
+          </div>
+        ) : null}
+
+        {q.type === 'writing' ? (
+          <div className="space-y-2">
+            <textarea
+              rows={12}
+              value={currentAns}
+              onChange={(e) => setAnswer(q.id, e.target.value)}
+              placeholder="Write your response here..."
+              className="w-full min-h-[260px] px-4 py-3 text-[15px] leading-relaxed text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/45 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759] resize-y select-text"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4A5759]/80">
+              <span className="font-mono tabular-nums font-semibold text-[#4A5759]">
+                {wordCount} {wordCount === 1 ? 'word' : 'words'}
+                {q.recommendedWords
+                  ? ` / ${q.recommendedWords} target`
+                  : ''}
+              </span>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderWritingSplitView = (sec: ExamSection) => {
+    const writingQuestions = sec.questions;
+    const otherQuestions = sec.questions.filter((q) => q.type !== 'writing');
+    const tasksToShow =
+      otherQuestions.length === 0
+        ? writingQuestions
+        : writingQuestions.filter((q) => q.type === 'writing');
+
+    return (
+      <div className="space-y-8">
+        {tasksToShow.map((q) => {
+          const isFlagged = flaggedIds.includes(q.id);
+          const currentAns = answers[q.id] || '';
+          const wCount = countWords(currentAns);
+          const taskImageUrl = q.imageId ? imageUrls[q.imageId] : undefined;
+          const targetWords = q.recommendedWords;
+          const reachedTarget =
+            typeof targetWords === 'number' &&
+            targetWords > 0 &&
+            wCount >= targetWords;
+
+          return (
+            <div
+              key={q.id}
+              id={`question-card-${q.id}`}
+              onClick={() => setCurrentQuestionId(q.id)}
+              onFocusCapture={() => setCurrentQuestionId(q.id)}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+            >
+              {/* Left side: Writing topic + optional image */}
+              <div className="lg:col-span-5 bg-white border border-[#DEDBD2] rounded-xl p-6 space-y-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto select-text">
+                <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#DEDBD2]">
+                  <div className="flex items-center gap-2 text-xs text-[#4A5759]">
+                    <span className="font-mono font-bold">
+                      Task {q.number}
+                    </span>
+                    {targetWords ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums text-[#4A5759]/80">
+                          Target {targetWords}w
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleFlag(q.id)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border shrink-0 transition-colors cursor-pointer ${
+                      isFlagged
+                        ? 'bg-[#EDAFB8] text-[#4A5759] border-[#EDAFB8]'
+                        : 'bg-[#F7E1D7]/70 text-[#4A5759] border-[#DEDBD2] hover:bg-[#EDAFB8]/50'
+                    }`}
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    {isFlagged ? 'Flagged' : 'Flag'}
+                  </button>
+                </div>
+
+                <div className="text-[15px] leading-relaxed text-[#4A5759] whitespace-pre-wrap">
+                  {renderHighlightedSegment(
+                    q.prompt,
+                    currentSectionHighlights,
+                    `w-${q.id}-prompt`
+                  )}
+                </div>
+
+                {taskImageUrl ? (
+                  <div className="bg-[#F7E1D7]/45 border border-[#DEDBD2] rounded-xl p-3 space-y-2">
+                    <img
+                      src={taskImageUrl}
+                      alt={`Writing prompt Q${q.number}`}
+                      referrerPolicy="no-referrer"
+                      onClick={() => setZoomedImageUrl(taskImageUrl)}
+                      className="w-full max-h-[380px] object-contain mx-auto rounded-lg bg-white cursor-zoom-in"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setZoomedImageUrl(taskImageUrl)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4A5759]/80 hover:text-[#4A5759] cursor-pointer"
+                      >
+                        <Maximize2 className="w-3 h-3" />
+                        Zoom
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Right side: Writing editor + word counter underneath */}
+              <div className="lg:col-span-7 bg-white border border-[#DEDBD2] rounded-xl p-5 sm:p-6 space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#DEDBD2]">
+                  <span className="text-xs font-bold text-[#4A5759]">
+                    Response · Task {q.number}
+                  </span>
+                  <span className="text-xs font-mono tabular-nums text-[#4A5759]/75">
+                    {q.points} pts
+                  </span>
+                </div>
+
+                <textarea
+                  rows={16}
+                  value={currentAns}
+                  onChange={(e) => setAnswer(q.id, e.target.value)}
+                  placeholder="Write your essay or response here..."
+                  className="w-full min-h-[360px] px-4 py-3 text-[15px] leading-relaxed text-[#4A5759] bg-white border border-[#DEDBD2] rounded-xl placeholder:text-[#4A5759]/40 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759] resize-y select-text"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#DEDBD2]/70">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-bold ${
+                        reachedTarget
+                          ? 'bg-[#B0C4B1]/65 text-[#4A5759]'
+                          : 'bg-[#F7E1D7]/70 text-[#4A5759]'
+                      }`}
+                    >
+                      {wCount} {wCount === 1 ? 'word' : 'words'}
+                    </span>
+                    {targetWords ? (
+                      <span className="text-xs font-mono tabular-nums text-[#4A5759]/75">
+                        / {targetWords} target
+                      </span>
+                    ) : null}
+                  </div>
+                  <span className="text-[11px] font-mono tabular-nums text-[#4A5759]/60">
+                    {currentAns.length} chars
+                  </span>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        {otherQuestions.length > 0 && tasksToShow.length < writingQuestions.length ? (
+          <div className="max-w-3xl mx-auto space-y-4">
+            {otherQuestions.map((q) => renderQuestionCard(q))}
           </div>
         ) : null}
       </div>
@@ -1192,8 +1357,11 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
               ) : null}
             </div>
 
-            {currentSection.layoutType === 'reading' ||
-            currentSection.layoutType === 'cloze' ? (
+            {currentSection.layoutType === 'writing' ||
+            currentSection.questions.some((q) => q.type === 'writing') ? (
+              renderWritingSplitView(currentSection)
+            ) : currentSection.layoutType === 'reading' ||
+              currentSection.layoutType === 'cloze' ? (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                 <div className="lg:col-span-6 bg-white border border-[#DEDBD2] rounded-xl p-6 lg:sticky lg:top-24 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto select-text">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-[#DEDBD2]">
@@ -1467,6 +1635,32 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                 Confirm
               </button>
             </div>
+          </div>
+        </div>
+      ) : null}
+      {zoomedImageUrl ? (
+        <div
+          onClick={() => setZoomedImageUrl(null)}
+          className="fixed inset-0 z-50 bg-[#4A5759]/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-4xl w-full bg-white rounded-2xl p-4 border border-[#DEDBD2]"
+          >
+            <button
+              type="button"
+              onClick={() => setZoomedImageUrl(null)}
+              aria-label="Close zoomed image"
+              className="absolute top-3 right-3 p-1.5 rounded-lg bg-[#F7E1D7] text-[#4A5759] hover:bg-[#EDAFB8] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <img
+              src={zoomedImageUrl}
+              alt="Prompt visual"
+              referrerPolicy="no-referrer"
+              className="w-full max-h-[80vh] object-contain mx-auto rounded"
+            />
           </div>
         </div>
       ) : null}

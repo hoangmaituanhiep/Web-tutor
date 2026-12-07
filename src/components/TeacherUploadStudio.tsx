@@ -6,6 +6,8 @@ import {
   Headphones,
   Image as ImageIcon,
   Loader2,
+  PenTool,
+  Plus,
   Shield,
   Sparkles,
   Trash2,
@@ -21,8 +23,11 @@ import type {
   ListeningMode,
   TestCategory,
   UserProfile,
+  WritingCriterion,
+  WritingRubricMode,
 } from '../types/exam';
 import { MARKDOWN_TEMPLATE, parseMarkdownTest } from '../utils/markdownParser';
+import { createDefaultWritingRubric } from '../utils/writingDiff';
 
 interface TeacherUploadStudioProps {
   user: UserProfile;
@@ -59,6 +64,29 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
   const [parsing, setParsing] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [writingTasks, setWritingTasks] = useState<
+    Array<{
+      id: string;
+      title: string;
+      prompt: string;
+      recommendedWords: number;
+      imageId?: string;
+    }>
+  >([
+    {
+      id: `wtask-${Date.now()}`,
+      title: 'Task 1',
+      prompt: '',
+      recommendedWords: 250,
+    },
+  ]);
+  const [writingRubricMode, setWritingRubricMode] =
+    useState<WritingRubricMode>('single');
+  const [customCriteria, setCustomCriteria] = useState<WritingCriterion[]>([
+    { id: 'crit-content', label: 'Content & Ideas', maxPoints: 9 },
+    { id: 'crit-language', label: 'Language & Style', maxPoints: 9 },
+  ]);
 
   const handleDownloadTemplate = () => {
     const blob = new Blob([MARKDOWN_TEMPLATE], {
@@ -174,6 +202,7 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
       id: testId,
       teacherId: user.uid,
       teacherName: user.displayName,
+      teacherEmail: user.email,
       title: title.trim() || suggestedTitle || 'Untitled Exam',
       category,
       timerMinutes: hasTimer ? Math.max(1, timerMinutes) : null,
@@ -196,6 +225,89 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
       createdAt: now,
       updatedAt: now,
     };
+  };
+
+  const handleTaskImageUpload = async (
+    taskId: string,
+    file: File | null
+  ) => {
+    if (!file) return;
+    setUploadingMedia(true);
+    setError(null);
+    try {
+      const key = `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const stored = await uploadExamMedia(file, 'images', key, useDemoMode);
+      const newImage: DiagramImage = {
+        id: key,
+        label: file.name.replace(/\.(png|jpe?g|webp|gif)$/i, ''),
+        url: stored.url,
+        indexedDbKey: stored.indexedDbKey,
+        fileName: file.name,
+        mimeType: file.type || 'image/png',
+      };
+      setImages((prev) => [...prev, newImage]);
+      setWritingTasks((prev) =>
+        prev.map((t) => (t.id === taskId ? { ...t, imageId: key } : t))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Image upload failed.');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleCreateWritingDraft = () => {
+    setError(null);
+    const validTasks = writingTasks.filter((t) => t.prompt.trim().length > 0);
+    if (validTasks.length === 0) {
+      setError('Enter at least one Writing topic.');
+      return;
+    }
+
+    const scale = Math.max(1, Number(maxScale) || 9);
+    const rubric =
+      writingRubricMode === 'custom'
+        ? {
+            mode: 'custom' as const,
+            criteria: customCriteria
+              .filter((c) => c.label.trim())
+              .map((c) => ({
+                ...c,
+                maxPoints: Math.max(1, Number(c.maxPoints) || scale),
+              })),
+          }
+        : createDefaultWritingRubric(writingRubricMode, scale);
+
+    const sections: ExamSection[] = validTasks.map((task, idx) => ({
+      id: `sec-w-${Date.now()}-${idx + 1}`,
+      title: task.title.trim() || `Task ${idx + 1}`,
+      instructions:
+        task.recommendedWords > 0
+          ? `Write at least ${task.recommendedWords} words.`
+          : 'Write your response.',
+      layoutType: 'writing',
+      questions: [
+        {
+          id: `q-w-${Date.now()}-${idx + 1}`,
+          number: idx + 1,
+          type: 'writing',
+          prompt: task.prompt.trim(),
+          recommendedWords:
+            task.recommendedWords > 0 ? task.recommendedWords : undefined,
+          imageId: task.imageId,
+          writingRubric: rubric,
+          points: scale,
+        },
+      ],
+    }));
+
+    const draft = buildDraftFromSections(
+      sections,
+      'Writing Exam',
+      false,
+      true
+    );
+    onDraftReady(draft);
   };
 
   const handleParseExam = async () => {
@@ -279,39 +391,55 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
   };
 
   const handleStartBlank = () => {
+    const scale = Math.max(1, Number(maxScale) || 9);
+    const isWriting = category === 'Writing';
     const draft = buildDraftFromSections(
       [
         {
           id: `sec-${Date.now()}`,
-          title:
-            category === 'IELTS Listening'
+          title: isWriting
+            ? 'Task 1'
+            : category === 'IELTS Listening'
               ? 'Part 1'
               : category === 'IELTS Reading'
                 ? 'Passage 1'
                 : 'Section 1',
-          instructions: 'Answer all questions.',
-          layoutType:
-            category === 'IELTS Listening'
+          instructions: isWriting
+            ? 'Write your response.'
+            : 'Answer all questions.',
+          layoutType: isWriting
+            ? 'writing'
+            : category === 'IELTS Listening'
               ? 'listening'
               : category === 'IELTS Reading'
                 ? 'reading'
                 : 'focused',
           audioTrackId: audioTracks[0]?.id,
           questions: [
-            {
-              id: `q-${Date.now()}`,
-              number: 1,
-              type: 'mcq',
-              prompt: 'Question 1',
-              options: ['Option A', 'Option B', 'Option C', 'Option D'],
-              answerKey: 'Option A',
-              points: 1,
-            },
+            isWriting
+              ? {
+                  id: `q-${Date.now()}`,
+                  number: 1,
+                  type: 'writing',
+                  prompt: 'Write an essay on the topic below.',
+                  recommendedWords: 250,
+                  writingRubric: createDefaultWritingRubric('single', scale),
+                  points: scale,
+                }
+              : {
+                  id: `q-${Date.now()}`,
+                  number: 1,
+                  type: 'mcq',
+                  prompt: 'Question 1',
+                  options: ['Option A', 'Option B', 'Option C', 'Option D'],
+                  answerKey: 'Option A',
+                  points: 1,
+                },
           ],
         },
       ],
-      'New Exam',
-      true,
+      isWriting ? 'New Writing Exam' : 'New Exam',
+      !isWriting,
       true
     );
     onDraftReady(draft);
@@ -331,8 +459,288 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Left: Upload Zone */}
+        {/* Left: Upload Zone / Writing Composer */}
         <div className="lg:col-span-7 space-y-6">
+          {category === 'Writing' ? (
+            <section className="bg-white border border-[#DEDBD2] rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <PenTool className="w-4 h-4 text-[#4A5759]" />
+                  <h2 className="text-sm font-bold text-[#4A5759]">
+                    Writing Tasks
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWritingTasks((prev) => [
+                      ...prev,
+                      {
+                        id: `wtask-${Date.now()}-${prev.length + 1}`,
+                        title: `Task ${prev.length + 1}`,
+                        prompt: '',
+                        recommendedWords: 250,
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-md cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Task
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                {writingTasks.map((task, idx) => {
+                  const linkedImg = images.find((i) => i.id === task.imageId);
+                  return (
+                    <div
+                      key={task.id}
+                      className="p-4 bg-[#F7E1D7]/55 border border-[#DEDBD2] rounded-xl space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <input
+                          type="text"
+                          value={task.title}
+                          onChange={(e) =>
+                            setWritingTasks((prev) =>
+                              prev.map((t) =>
+                                t.id === task.id
+                                  ? { ...t, title: e.target.value }
+                                  : t
+                              )
+                            )
+                          }
+                          placeholder={`Task ${idx + 1}`}
+                          className="w-40 px-2.5 py-1 text-xs font-bold text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                        />
+
+                        <div className="flex items-center gap-2">
+                          <label className="text-[11px] font-semibold text-[#4A5759]/80">
+                            Target words
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={10}
+                            value={task.recommendedWords}
+                            onChange={(e) =>
+                              setWritingTasks((prev) =>
+                                prev.map((t) =>
+                                  t.id === task.id
+                                    ? {
+                                        ...t,
+                                        recommendedWords: Math.max(
+                                          0,
+                                          Number(e.target.value) || 0
+                                        ),
+                                      }
+                                    : t
+                                )
+                              )
+                            }
+                            className="w-20 px-2 py-1 text-xs font-mono tabular-nums text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                          />
+                          {writingTasks.length > 1 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWritingTasks((prev) =>
+                                  prev.filter((t) => t.id !== task.id)
+                                )
+                              }
+                              className="p-1 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer"
+                              aria-label="Remove task"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <textarea
+                        rows={4}
+                        value={task.prompt}
+                        onChange={(e) =>
+                          setWritingTasks((prev) =>
+                            prev.map((t) =>
+                              t.id === task.id
+                                ? { ...t, prompt: e.target.value }
+                                : t
+                            )
+                          )
+                        }
+                        placeholder="Enter writing topic / prompt..."
+                        className="w-full px-3 py-2 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/50 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#B0C4B1]/40 rounded-lg cursor-pointer">
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          {linkedImg ? 'Replace Image' : '+ Optional Image'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) =>
+                              handleTaskImageUpload(
+                                task.id,
+                                e.target.files?.[0] || null
+                              )
+                            }
+                            className="hidden"
+                          />
+                        </label>
+
+                        {linkedImg ? (
+                          <div className="flex items-center gap-2">
+                            {linkedImg.url ? (
+                              <img
+                                src={linkedImg.url}
+                                alt={linkedImg.label}
+                                referrerPolicy="no-referrer"
+                                className="h-10 w-16 object-contain bg-white border border-[#DEDBD2] rounded"
+                              />
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWritingTasks((prev) =>
+                                  prev.map((t) =>
+                                    t.id === task.id
+                                      ? { ...t, imageId: undefined }
+                                      : t
+                                  )
+                                )
+                              }
+                              className="px-2 py-1 text-[11px] font-semibold bg-[#EDAFB8]/60 text-[#4A5759] rounded cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Rubric selector */}
+              <div className="pt-2 border-t border-[#DEDBD2] space-y-2.5">
+                <div className="text-xs font-bold text-[#4A5759]">
+                  Scoring Rubric
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['single', 'Single Score'],
+                      ['ielts', 'IELTS 4 Criteria'],
+                      ['custom', 'Custom Criteria'],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setWritingRubricMode(mode)}
+                      className={`py-2 px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        writingRubricMode === mode
+                          ? 'border-[#4A5759] bg-[#4A5759] text-white'
+                          : 'border-[#DEDBD2] text-[#4A5759] hover:bg-[#F7E1D7]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {writingRubricMode === 'custom' ? (
+                  <div className="p-3 bg-[#DEDBD2]/30 rounded-lg space-y-2">
+                    {customCriteria.map((crit, cIdx) => (
+                      <div key={crit.id} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={crit.label}
+                          onChange={(e) =>
+                            setCustomCriteria((prev) =>
+                              prev.map((c, ci) =>
+                                ci === cIdx
+                                  ? { ...c, label: e.target.value }
+                                  : c
+                              )
+                            )
+                          }
+                          placeholder="Criterion name"
+                          className="flex-1 px-2.5 py-1 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded focus:outline-none focus:ring-2 focus:ring-[#B0C4B1]"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          step={0.5}
+                          value={crit.maxPoints}
+                          onChange={(e) =>
+                            setCustomCriteria((prev) =>
+                              prev.map((c, ci) =>
+                                ci === cIdx
+                                  ? {
+                                      ...c,
+                                      maxPoints: Math.max(
+                                        1,
+                                        Number(e.target.value) || 1
+                                      ),
+                                    }
+                                  : c
+                              )
+                            )
+                          }
+                          className="w-16 px-2 py-1 text-xs font-mono tabular-nums text-[#4A5759] bg-white border border-[#DEDBD2] rounded"
+                        />
+                        {customCriteria.length > 1 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCustomCriteria((prev) =>
+                                prev.filter((_, ci) => ci !== cIdx)
+                              )
+                            }
+                            className="p-1 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer"
+                            aria-label="Remove criterion"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomCriteria((prev) => [
+                          ...prev,
+                          {
+                            id: `crit-${Date.now()}-${prev.length + 1}`,
+                            label: `Criterion ${prev.length + 1}`,
+                            maxPoints: Math.max(1, Number(maxScale) || 9),
+                          },
+                        ])
+                      }
+                      className="text-xs font-semibold text-[#4A5759] hover:underline cursor-pointer"
+                    >
+                      + Criterion
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                disabled={uploadingMedia}
+                onClick={handleCreateWritingDraft}
+                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 disabled:opacity-60 rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <PenTool className="w-4 h-4" />
+                Create Writing Exam
+              </button>
+            </section>
+          ) : null}
+
           {/* 1. Document */}
           <section className="bg-white border border-[#DEDBD2] rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -548,6 +956,7 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
                 <option value="General English">General English</option>
                 <option value="IELTS Reading">IELTS Reading</option>
                 <option value="IELTS Listening">IELTS Listening</option>
+                <option value="Writing">Writing</option>
                 <option value="Mixed">Mixed</option>
               </select>
             </div>

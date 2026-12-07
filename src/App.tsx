@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
 import dashboardBg from './assets/images/background.jpg';
 import { AdminVerificationPanel } from './components/AdminVerificationPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { Navbar, type AppView } from './components/Navbar';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { StudentDashboard } from './components/StudentDashboard';
 import { StudentResultView } from './components/StudentResultView';
 import { StudentTestEngine } from './components/StudentTestEngine';
@@ -16,6 +17,7 @@ import {
 } from './firebaseConfig';
 import { restoreJwtSession } from './services/apiClient';
 import {
+  createWritingSubmissionNotification,
   deleteExamTest,
   ensureDemoSeeded,
   getExamTestById,
@@ -31,6 +33,7 @@ import {
   subscribeActiveTestRealtime,
   subscribeFirebaseAuth,
   subscribeStudentRealtime,
+  subscribeTeacherRealtime,
 } from './services/dataStore';
 import type {
   AppNotification,
@@ -38,6 +41,7 @@ import type {
   Submission,
   UserProfile,
 } from './types/exam';
+import { processIncomingDeviceNotifications } from './utils/deviceNotifications';
 
 function extractReadableError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
@@ -110,6 +114,10 @@ function ExamFlowRoot() {
   const [activeSubmission, setActiveSubmission] = useState<Submission | null>(
     null
   );
+  const [focusedTeacherTestId, setFocusedTeacherTestId] = useState<
+    string | null
+  >(null);
+  const initializedNotifUsersRef = useRef<Set<string>>(new Set());
   const [pendingTestId, setPendingTestId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('testId');
@@ -318,6 +326,34 @@ function ExamFlowRoot() {
     return unsubscribe;
   }, [user, useDemoMode]);
 
+  // Real-time notifications on the teacher side
+  useEffect(() => {
+    if (!user || user.role !== 'teacher') return;
+
+    const unsubscribe = subscribeTeacherRealtime({
+      user,
+      useDemoMode,
+      onNotifications: (liveNotifs) => {
+        setNotifications(liveNotifs);
+      },
+      onError: (err) => {
+        setDataError(extractReadableError(err));
+      },
+    });
+
+    return unsubscribe;
+  }, [user, useDemoMode]);
+
+  // Dispatch desktop & mobile device notifications for incoming unread alerts
+  useEffect(() => {
+    if (!user || notifications.length === 0) return;
+    processIncomingDeviceNotifications(
+      user.uid,
+      notifications,
+      initializedNotifUsersRef.current
+    );
+  }, [user, notifications]);
+
   // Real-time guard when a student is actively viewing/taking a test or viewing its results
   useEffect(() => {
     if (!user || user.role !== 'student') return;
@@ -420,7 +456,11 @@ function ExamFlowRoot() {
   };
 
   const handleSaveTest = async (testToSave: ExamTest): Promise<ExamTest> => {
-    const saved = await saveExamTest(testToSave, useDemoMode);
+    const withEmail: ExamTest = {
+      ...testToSave,
+      teacherEmail: testToSave.teacherEmail || user?.email || '',
+    };
+    const saved = await saveExamTest(withEmail, useDemoMode);
     if (user) {
       await refreshData(user, useDemoMode);
     }
@@ -442,10 +482,58 @@ function ExamFlowRoot() {
 
   const handleSubmitted = async (submission: Submission) => {
     const saved = await saveSubmission(submission, useDemoMode);
+    if (
+      activeTest &&
+      (activeTest.category === 'Writing' ||
+        activeTest.sections.some(
+          (sec) =>
+            sec.layoutType === 'writing' ||
+            sec.questions.some((q) => q.type === 'writing')
+        ))
+    ) {
+      try {
+        await createWritingSubmissionNotification({
+          test: activeTest,
+          submission: saved,
+          useDemoMode,
+        });
+      } catch {
+        // Non-blocking teacher alert
+      }
+    }
     setActiveSubmission(saved);
     setActiveView('student_result');
     if (user) {
       await refreshData(user, useDemoMode);
+    }
+  };
+
+  const handleOpenNotification = async (notif: AppNotification) => {
+    if (!user) return;
+    if (notif.type === 'writing_submitted' && user.role === 'teacher') {
+      if (notif.testId) {
+        setFocusedTeacherTestId(notif.testId);
+      }
+      setActiveView('dashboard');
+      return;
+    }
+
+    if (notif.type === 'writing_graded' && user.role === 'student') {
+      const targetSub =
+        studentSubmissions.find((s) => s.id === notif.submissionId) ||
+        (await listSubmissionsForStudent(user.uid, useDemoMode)).find(
+          (s) => s.id === notif.submissionId
+        );
+      if (targetSub) {
+        setActiveSubmission(targetSub);
+        const foundTest =
+          tests.find((t) => t.id === targetSub.testId) ||
+          (await getExamTestById(targetSub.testId, useDemoMode).catch(
+            () => null
+          ));
+        setActiveTest(foundTest);
+        setActiveView('student_result');
+      }
     }
   };
 
@@ -489,6 +577,7 @@ function ExamFlowRoot() {
 
   return (
     <div className="min-h-screen bg-[#DEDBD2] flex flex-col">
+      <OfflineIndicator />
       <Navbar
         user={user}
         activeView={activeView}
@@ -497,6 +586,7 @@ function ExamFlowRoot() {
           setActiveView(view);
         }}
         onMarkNotificationRead={(id) => void handleMarkNotificationRead(id)}
+        onOpenNotification={(notif) => void handleOpenNotification(notif)}
         onVerifyFromNotification={handleVerifyFromNotification}
         onSignOut={handleSignOut}
       />
@@ -584,9 +674,11 @@ function ExamFlowRoot() {
             />
           ) : user.role === 'teacher' ? (
             <TeacherDashboard
+              user={user}
               tests={tests}
               useDemoMode={useDemoMode}
               loadingTests={loadingData}
+              focusTestId={focusedTeacherTestId}
               onCreateNew={() => setActiveView('upload')}
               onEditTest={(test) => {
                 setDraftTest(test);

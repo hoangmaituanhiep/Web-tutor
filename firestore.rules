@@ -57,12 +57,14 @@ service cloud.firestore {
 
     function isValidNotification(data) {
       return data.keys().hasAll(['id', 'recipientEmail', 'type', 'title', 'message', 'status', 'read', 'createdAt'])
-        && data.keys().hasOnly(['id', 'recipientEmail', 'recipientUid', 'type', 'title', 'message', 'targetUserId', 'targetUserName', 'targetUserEmail', 'status', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientEmail', 'recipientUid', 'type', 'title', 'message', 'targetUserId', 'targetUserName', 'targetUserEmail', 'testId', 'submissionId', 'status', 'read', 'createdAt'])
         && data.id is string && data.id.size() <= 128
         && data.recipientEmail is string && data.recipientEmail.size() <= 254
-        && data.type in ['teacher_verification_request', 'teacher_verified', 'teacher_rejected', 'info']
+        && data.type in ['teacher_verification_request', 'teacher_verified', 'teacher_rejected', 'writing_submitted', 'writing_graded', 'info']
         && data.title is string && data.title.size() <= 160
         && data.message is string && data.message.size() <= 500
+        && (!data.keys().hasAny(['testId']) || (data.testId is string && data.testId.size() <= 128))
+        && (!data.keys().hasAny(['submissionId']) || (data.submissionId is string && data.submissionId.size() <= 128))
         && data.status in ['pending', 'approved', 'rejected', 'info']
         && data.read is bool
         && data.createdAt is string && data.createdAt.size() <= 64;
@@ -74,7 +76,7 @@ service cloud.firestore {
         && data.teacherId == request.auth.uid
         && data.teacherName is string && data.teacherName.size() <= 120
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
-        && data.category in ['General English', 'IELTS Reading', 'IELTS Listening', 'Mixed']
+        && data.category in ['General English', 'IELTS Reading', 'IELTS Listening', 'Writing', 'Mixed']
         && data.published is bool
         && (!data.keys().hasAny(['screenMonitor']) || data.screenMonitor is map)
         && data.sections is list && data.sections.size() <= 30;
@@ -143,6 +145,30 @@ service cloud.firestore {
           && incoming().targetUserId == request.auth.uid
           && incoming().status == 'pending'
           && incoming().read == false
+        )
+        || (
+          incoming().type == 'writing_submitted'
+          && incoming().targetUserId == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().read == false
+          && incoming().keys().hasAll(['testId', 'submissionId', 'recipientUid'])
+          && isValidId(incoming().testId)
+          && isValidId(incoming().submissionId)
+          && exists(/databases/$(database)/documents/tests/$(incoming().testId))
+          && get(/databases/$(database)/documents/tests/$(incoming().testId)).data.teacherId == incoming().recipientUid
+        )
+        || (
+          incoming().type == 'writing_graded'
+          && (isVerifiedTeacher() || isAdmin())
+          && incoming().status == 'approved'
+          && incoming().read == false
+          && incoming().keys().hasAll(['testId', 'submissionId', 'recipientUid'])
+          && isValidId(incoming().testId)
+          && isValidId(incoming().submissionId)
+          && exists(/databases/$(database)/documents/tests/$(incoming().testId))
+          && get(/databases/$(database)/documents/tests/$(incoming().testId)).data.teacherId == request.auth.uid
+          && exists(/databases/$(database)/documents/submissions/$(incoming().submissionId))
+          && get(/databases/$(database)/documents/submissions/$(incoming().submissionId)).data.studentId == incoming().recipientUid
         )
       );
       allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) && (

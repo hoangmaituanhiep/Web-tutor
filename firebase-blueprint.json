@@ -40,13 +40,22 @@
         "recipientUid": { "type": "string", "maxLength": 128 },
         "type": {
           "type": "string",
-          "enum": ["teacher_verification_request", "teacher_verified", "teacher_rejected", "info"]
+          "enum": [
+            "teacher_verification_request",
+            "teacher_verified",
+            "teacher_rejected",
+            "writing_submitted",
+            "writing_graded",
+            "info"
+          ]
         },
         "title": { "type": "string", "maxLength": 160 },
         "message": { "type": "string", "maxLength": 500 },
         "targetUserId": { "type": "string", "maxLength": 128 },
         "targetUserName": { "type": "string", "maxLength": 120 },
         "targetUserEmail": { "type": "string", "maxLength": 254 },
+        "testId": { "type": "string", "maxLength": 128 },
+        "submissionId": { "type": "string", "maxLength": 128 },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected", "info"] },
         "read": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 64 }
@@ -64,7 +73,7 @@
         "title": { "type": "string", "maxLength": 240 },
         "category": {
           "type": "string",
-          "enum": ["General English", "IELTS Reading", "IELTS Listening", "Mixed"]
+          "enum": ["General English", "IELTS Reading", "IELTS Listening", "Writing", "Mixed"]
         },
         "published": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 64 },
