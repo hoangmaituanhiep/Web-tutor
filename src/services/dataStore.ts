@@ -96,6 +96,27 @@ function writeJson<T>(key: string, data: T): void {
   localStorage.setItem(key, JSON.stringify(data));
 }
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (v !== undefined) {
+          out[k] = stripUndefinedDeep(v);
+        }
+      }
+      return out as T;
+    }
+  }
+  return value;
+}
+
 export async function ensureDemoSeeded(): Promise<void> {
   const already = localStorage.getItem(LS_SEEDED_KEY);
   if (!already) {
@@ -713,10 +734,10 @@ export async function saveExamTest(
   test: ExamTest,
   useDemoMode: boolean
 ): Promise<ExamTest> {
-  const updated: ExamTest = {
+  const updated: ExamTest = stripUndefinedDeep({
     ...test,
     updatedAt: new Date().toISOString(),
-  };
+  });
   if (!useDemoMode && isFirebaseConfigured && db) {
     try {
       await setDoc(doc(db, 'tests', updated.id), updated);
@@ -879,27 +900,28 @@ export async function saveSubmission(
   submission: Submission,
   useDemoMode: boolean
 ): Promise<Submission> {
+  const sanitized = stripUndefinedDeep(submission);
   if (!useDemoMode && isFirebaseConfigured && db) {
     try {
-      await setDoc(doc(db, 'submissions', submission.id), submission);
-      return submission;
+      await setDoc(doc(db, 'submissions', sanitized.id), sanitized);
+      return sanitized;
     } catch (err) {
       handleFirestoreError(
         err,
         OperationType.WRITE,
-        `submissions/${submission.id}`
+        `submissions/${sanitized.id}`
       );
     }
   }
   const list = readJson<Submission[]>(LS_SUBMISSIONS_KEY, []);
-  const idx = list.findIndex((s) => s.id === submission.id);
+  const idx = list.findIndex((s) => s.id === sanitized.id);
   if (idx >= 0) {
-    list[idx] = submission;
+    list[idx] = sanitized;
   } else {
-    list.unshift(submission);
+    list.unshift(sanitized);
   }
   writeJson(LS_SUBMISSIONS_KEY, list);
-  return submission;
+  return sanitized;
 }
 
 export async function listSubmissionsForTest(
