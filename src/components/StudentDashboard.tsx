@@ -34,15 +34,21 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   onStartTest,
   onViewSubmission,
 }) => {
+  const visibleSubmissions = useMemo(() => {
+    if (loading || tests.length >= 50) return submissions;
+    const existingTestIds = new Set(tests.map((t) => t.id));
+    return submissions.filter((sub) => existingTestIds.has(sub.testId));
+  }, [submissions, tests, loading]);
+
   const latestSubmissionByTestId = useMemo(() => {
     const map = new Map<string, Submission>();
-    for (const sub of submissions) {
+    for (const sub of visibleSubmissions) {
       if (!map.has(sub.testId)) {
         map.set(sub.testId, sub);
       }
     }
     return map;
-  }, [submissions]);
+  }, [visibleSubmissions]);
 
   const visibleTests = useMemo(
     () =>
@@ -182,7 +188,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       <section className="space-y-4">
         <h2 className="text-sm font-bold text-[#4A5759]">Submissions</h2>
 
-        {submissions.length === 0 ? (
+        {visibleSubmissions.length === 0 ? (
           <div className="bg-white border border-[#DEDBD2] rounded-xl p-6 text-xs text-[#4A5759]/75">
             No submissions yet.
           </div>
@@ -200,7 +206,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {submissions.map((sub) => (
+                {visibleSubmissions.map((sub) => (
                   <tr
                     key={sub.id}
                     className="border-b border-[#DEDBD2] last:border-b-0 hover:bg-[#F7E1D7]/45"

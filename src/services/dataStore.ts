@@ -14,6 +14,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   setDoc,
@@ -96,6 +97,22 @@ function readJson<T>(key: string, fallback: T): T {
 
 function writeJson<T>(key: string, data: T): void {
   localStorage.setItem(key, JSON.stringify(data));
+}
+
+const DEMO_SYNC_EVENT = 'webtutor:demo-sync';
+const DEMO_SYNC_CHANNEL = 'webtutor_demo_sync_v1';
+
+function notifyDemoStoreChanged(): void {
+  try {
+    window.dispatchEvent(new Event(DEMO_SYNC_EVENT));
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(DEMO_SYNC_CHANNEL);
+      ch.postMessage({ updatedAt: Date.now() });
+      ch.close();
+    }
+  } catch {
+    // Ignore environments without BroadcastChannel
+  }
 }
 
 function stripUndefinedDeep<T>(value: T): T {
@@ -756,6 +773,7 @@ export async function saveExamTest(
     tests.unshift(updated);
   }
   writeJson(LS_TESTS_KEY, tests);
+  notifyDemoStoreChanged();
   return updated;
 }
 
@@ -780,11 +798,17 @@ export async function deleteExamTest(
         await batch.commit();
       }
     } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.DELETE,
-        `submissions (testId=${testId})`
-      );
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          '[Firestore] Missing permissions to delete submissions. Deploy updated firestore.rules to Firebase Console; proceeding to delete test document.'
+        );
+      } else {
+        handleFirestoreError(
+          err,
+          OperationType.DELETE,
+          `submissions (testId=${testId})`
+        );
+      }
     }
 
     try {
@@ -805,6 +829,7 @@ export async function deleteExamTest(
     LS_SUBMISSIONS_KEY,
     submissions.filter((s) => s.testId !== testId)
   );
+  notifyDemoStoreChanged();
 }
 
 function isMissingIndexError(err: unknown): boolean {
@@ -974,6 +999,7 @@ export async function saveSubmission(
     list.unshift(sanitized);
   }
   writeJson(LS_SUBMISSIONS_KEY, list);
+  notifyDemoStoreChanged();
   return sanitized;
 }
 
@@ -1037,6 +1063,219 @@ export async function listSubmissionsForStudent(
   return list
     .filter((s) => s.studentId === studentId)
     .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
+}
+
+function formatRealtimeFirestoreError(
+  err: unknown,
+  operationType: OperationType,
+  path: string
+): Error {
+  try {
+    handleFirestoreError(err, operationType, path);
+  } catch (formatted) {
+    return formatted instanceof Error
+      ? formatted
+      : new Error(String(formatted));
+  }
+}
+
+export function subscribeStudentRealtime(params: {
+  user: UserProfile;
+  useDemoMode: boolean;
+  onTests: (tests: ExamTest[]) => void;
+  onSubmissions: (submissions: Submission[]) => void;
+  onNotifications: (notifications: AppNotification[]) => void;
+  onError?: (err: Error) => void;
+}): () => void {
+  const {
+    user,
+    useDemoMode,
+    onTests,
+    onSubmissions,
+    onNotifications,
+    onError,
+  } = params;
+
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    const testsQuery = query(
+      collection(db, 'tests'),
+      where('published', '==', true),
+      limit(50)
+    );
+    const subsQuery = query(
+      collection(db, 'submissions'),
+      where('studentId', '==', user.uid),
+      limit(50)
+    );
+    const notifsQuery = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', user.uid),
+      limit(30)
+    );
+
+    const unsubTests = onSnapshot(
+      testsQuery,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as ExamTest)
+          .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
+        onTests(items);
+      },
+      (err) => {
+        onError?.(
+          formatRealtimeFirestoreError(err, OperationType.LIST, 'tests')
+        );
+      }
+    );
+
+    const unsubSubs = onSnapshot(
+      subsQuery,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as Submission)
+          .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
+        onSubmissions(items);
+      },
+      (err) => {
+        onError?.(
+          formatRealtimeFirestoreError(err, OperationType.LIST, 'submissions')
+        );
+      }
+    );
+
+    const unsubNotifs = onSnapshot(
+      notifsQuery,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as AppNotification)
+          .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
+        onNotifications(items);
+      },
+      (err) => {
+        if (!isPermissionDeniedError(err)) {
+          onError?.(
+            formatRealtimeFirestoreError(
+              err,
+              OperationType.LIST,
+              'notifications'
+            )
+          );
+        }
+      }
+    );
+
+    return () => {
+      unsubTests();
+      unsubSubs();
+      unsubNotifs();
+    };
+  }
+
+  const syncLocal = () => {
+    const localTests = readJson<ExamTest[]>(LS_TESTS_KEY, [])
+      .filter((t) => t.published)
+      .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
+    onTests(localTests);
+
+    const localSubs = readJson<Submission[]>(LS_SUBMISSIONS_KEY, [])
+      .filter((s) => s.studentId === user.uid)
+      .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
+    onSubmissions(localSubs);
+  };
+
+  syncLocal();
+
+  const onStorage = (e: StorageEvent) => {
+    if (
+      !e.key ||
+      e.key === LS_TESTS_KEY ||
+      e.key === LS_SUBMISSIONS_KEY ||
+      e.key === LS_NOTIFICATIONS_KEY
+    ) {
+      syncLocal();
+    }
+  };
+  const onDemoEvent = () => syncLocal();
+
+  window.addEventListener('storage', onStorage);
+  window.addEventListener(DEMO_SYNC_EVENT, onDemoEvent);
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel(DEMO_SYNC_CHANNEL);
+    channel.onmessage = () => syncLocal();
+  }
+
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener(DEMO_SYNC_EVENT, onDemoEvent);
+    channel?.close();
+  };
+}
+
+export function subscribeActiveTestRealtime(params: {
+  testId: string;
+  useDemoMode: boolean;
+  onUpdate: (test: ExamTest) => void;
+  onRemoved: () => void;
+}): () => void {
+  const { testId, useDemoMode, onUpdate, onRemoved } = params;
+
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    const unsubscribe = onSnapshot(
+      doc(db, 'tests', testId),
+      (snap) => {
+        if (!snap.exists()) {
+          onRemoved();
+          return;
+        }
+        const data = snap.data() as ExamTest;
+        if (!data.published) {
+          onRemoved();
+          return;
+        }
+        onUpdate(data);
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          onRemoved();
+        }
+      }
+    );
+    return unsubscribe;
+  }
+
+  const checkLocal = () => {
+    const tests = readJson<ExamTest[]>(LS_TESTS_KEY, []);
+    const found = tests.find((t) => t.id === testId);
+    if (!found || !found.published) {
+      onRemoved();
+    } else {
+      onUpdate(found);
+    }
+  };
+
+  const onStorage = (e: StorageEvent) => {
+    if (!e.key || e.key === LS_TESTS_KEY) {
+      checkLocal();
+    }
+  };
+  const onDemoEvent = () => checkLocal();
+
+  window.addEventListener('storage', onStorage);
+  window.addEventListener(DEMO_SYNC_EVENT, onDemoEvent);
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel(DEMO_SYNC_CHANNEL);
+    channel.onmessage = () => checkLocal();
+  }
+
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener(DEMO_SYNC_EVENT, onDemoEvent);
+    channel?.close();
+  };
 }
 
 export async function listTeacherAccounts(

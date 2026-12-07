@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
-import dashboardBg from './assets/background.jpg';
+import dashboardBg from './assets/images/background.jpg';
 import { AdminVerificationPanel } from './components/AdminVerificationPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { Navbar, type AppView } from './components/Navbar';
@@ -28,7 +28,9 @@ import {
   saveSubmission,
   setTeacherAccountVerified,
   signOutUser,
+  subscribeActiveTestRealtime,
   subscribeFirebaseAuth,
+  subscribeStudentRealtime,
 } from './services/dataStore';
 import type {
   AppNotification,
@@ -100,6 +102,7 @@ function ExamFlowRoot() {
   );
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+  const [testsLoaded, setTestsLoaded] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
 
   const [draftTest, setDraftTest] = useState<ExamTest | null>(null);
@@ -200,6 +203,7 @@ function ExamFlowRoot() {
       try {
         const loadedTests = await listExamTests(currentUser, demo);
         setTests(loadedTests);
+        setTestsLoaded(true);
         if (currentUser.role === 'student') {
           const subs = await listSubmissionsForStudent(currentUser.uid, demo);
           setStudentSubmissions(subs);
@@ -230,6 +234,7 @@ function ExamFlowRoot() {
         const loadedTests = await listExamTests(user, useDemoMode);
         if (!active) return;
         setTests(loadedTests);
+        setTestsLoaded(true);
 
         if (user.role === 'student') {
           const subs = await listSubmissionsForStudent(user.uid, useDemoMode);
@@ -283,6 +288,74 @@ function ExamFlowRoot() {
     };
   }, [user, useDemoMode]);
 
+  // Real-time synchronization on the student side (tests, submissions, notifications)
+  useEffect(() => {
+    if (!user || user.role !== 'student') return;
+
+    const unsubscribe = subscribeStudentRealtime({
+      user,
+      useDemoMode,
+      onTests: (liveTests) => {
+        setTests(liveTests);
+        setTestsLoaded(true);
+        setLoadingData(false);
+      },
+      onSubmissions: (liveSubmissions) => {
+        setStudentSubmissions(liveSubmissions);
+        setActiveSubmission((prev) => {
+          if (!prev) return prev;
+          return liveSubmissions.find((s) => s.id === prev.id) || prev;
+        });
+      },
+      onNotifications: (liveNotifs) => {
+        setNotifications(liveNotifs);
+      },
+      onError: (err) => {
+        setDataError(extractReadableError(err));
+      },
+    });
+
+    return unsubscribe;
+  }, [user, useDemoMode]);
+
+  // Real-time guard when a student is actively viewing/taking a test or viewing its results
+  useEffect(() => {
+    if (!user || user.role !== 'student') return;
+    if (activeView !== 'take_test' || !activeTest) return;
+
+    const unsubscribe = subscribeActiveTestRealtime({
+      testId: activeTest.id,
+      useDemoMode,
+      onUpdate: (updatedTest) => {
+        setActiveTest((prev) =>
+          prev && prev.id === updatedTest.id ? updatedTest : prev
+        );
+      },
+      onRemoved: () => {
+        setActiveTest(null);
+        setActiveView('dashboard');
+        setDataError('This exam was removed or unpublished by the teacher.');
+      },
+    });
+
+    return unsubscribe;
+  }, [user, useDemoMode, activeView, activeTest?.id]);
+
+  // If viewing a student result whose parent test was deleted in real time, return to dashboard
+  useEffect(() => {
+    if (!user || user.role !== 'student') return;
+    if (activeView !== 'student_result' || !activeSubmission) return;
+    if (!testsLoaded || loadingData || tests.length >= 50) return;
+
+    const stillExists = tests.some((t) => t.id === activeSubmission.testId);
+    if (!stillExists) {
+      setActiveSubmission(null);
+      setActiveTest(null);
+      setActiveView('dashboard');
+      setDataError('This exam was removed by the teacher.');
+    }
+  }, [user, activeView, activeSubmission, tests, testsLoaded, loadingData]);
+
   const handleAuthenticated = (profile: UserProfile, demo: boolean) => {
     setDataError(null);
     setPendingAuthEmail(null);
@@ -299,6 +372,7 @@ function ExamFlowRoot() {
     } finally {
       setUser(null);
       setTests([]);
+      setTestsLoaded(false);
       setStudentSubmissions([]);
       setNotifications([]);
       setActiveTest(null);

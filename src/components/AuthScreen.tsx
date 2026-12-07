@@ -25,7 +25,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [demoMode, setDemoMode] = useState<boolean>(!isFirebaseConfigured);
   const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signin');
   const [role, setRole] = useState<UserRole>(
-    pendingTestTitle ? 'student' : 'teacher'
+    pendingTestTitle ? 'teacher' : 'student'
   );
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -253,17 +253,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <div className="grid grid-cols-2 gap-2 p-1 bg-[#DEDBD2] rounded-lg">
                   <button
                     type="button"
-                    onClick={() => setRole('teacher')}
-                    className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                      role === 'teacher'
-                        ? 'bg-[#4A5759] text-white'
-                        : 'text-[#4A5759] hover:bg-[#F7E1D7]'
-                    }`}
-                  >
-                    Teacher
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setRole('student')}
                     className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                       role === 'student'
@@ -272,6 +261,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     }`}
                   >
                     Student
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRole('teacher')}
+                    className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      role === 'teacher'
+                        ? 'bg-[#4A5759] text-white'
+                        : 'text-[#4A5759] hover:bg-[#F7E1D7]'
+                    }`}
+                  >
+                    Teacher
                   </button>
                 </div>
               </div>
