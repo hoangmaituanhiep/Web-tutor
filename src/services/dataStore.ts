@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -18,6 +19,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type DocumentData,
   type Query,
 } from 'firebase/firestore';
@@ -757,6 +759,54 @@ export async function saveExamTest(
   return updated;
 }
 
+export async function deleteExamTest(
+  testId: string,
+  useDemoMode: boolean
+): Promise<void> {
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    // Delete child submissions first while parent test doc exists for rule validation
+    try {
+      while (true) {
+        const subSnap = await getDocs(
+          query(
+            collection(db, 'submissions'),
+            where('testId', '==', testId),
+            limit(400)
+          )
+        );
+        if (subSnap.empty) break;
+        const batch = writeBatch(db);
+        subSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+        await batch.commit();
+      }
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        `submissions (testId=${testId})`
+      );
+    }
+
+    try {
+      await deleteDoc(doc(db, 'tests', testId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `tests/${testId}`);
+    }
+  }
+
+  const tests = readJson<ExamTest[]>(LS_TESTS_KEY, []);
+  writeJson(
+    LS_TESTS_KEY,
+    tests.filter((t) => t.id !== testId)
+  );
+
+  const submissions = readJson<Submission[]>(LS_SUBMISSIONS_KEY, []);
+  writeJson(
+    LS_SUBMISSIONS_KEY,
+    submissions.filter((s) => s.testId !== testId)
+  );
+}
+
 function isMissingIndexError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
@@ -889,6 +939,9 @@ export async function getExamTestById(
       const snap = await getDoc(doc(db, 'tests', testId));
       return snap.exists() ? (snap.data() as ExamTest) : null;
     } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        return null;
+      }
       handleFirestoreError(err, OperationType.GET, `tests/${testId}`);
     }
   }

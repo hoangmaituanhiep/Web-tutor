@@ -158,24 +158,30 @@ service cloud.firestore {
     }
 
     match /tests/{testId} {
-      allow get: if isSignedIn() && isValidId(testId) && (existing().published == true || existing().teacherId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(testId) && (resource == null || existing().published == true || existing().teacherId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().published == true || existing().teacherId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(testId) && (isVerifiedTeacher() || isAdmin()) && isValidTest(incoming());
       allow update: if isSignedIn() && isValidId(testId) && (isVerifiedTeacher() || isAdmin()) && existing().teacherId == request.auth.uid && isValidTest(incoming()) && incoming().teacherId == existing().teacherId;
-      allow delete: if isSignedIn() && isValidId(testId) && (isVerifiedTeacher() || isAdmin()) && existing().teacherId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(testId) && (isAdmin() || (isVerifiedTeacher() && existing().teacherId == request.auth.uid));
     }
 
     match /submissions/{submissionId} {
       allow get: if isSignedIn() && isValidId(submissionId) && (
         existing().studentId == request.auth.uid ||
-        get(/databases/$(database)/documents/tests/$(existing().testId)).data.teacherId == request.auth.uid
+        isAdmin() ||
+        (exists(/databases/$(database)/documents/tests/$(existing().testId)) && get(/databases/$(database)/documents/tests/$(existing().testId)).data.teacherId == request.auth.uid)
       );
       allow list: if isSignedIn() && (
         existing().studentId == request.auth.uid ||
-        get(/databases/$(database)/documents/tests/$(existing().testId)).data.teacherId == request.auth.uid
+        isAdmin() ||
+        (exists(/databases/$(database)/documents/tests/$(existing().testId)) && get(/databases/$(database)/documents/tests/$(existing().testId)).data.teacherId == request.auth.uid)
       );
       allow create: if isSignedIn() && isValidId(submissionId) && incoming().studentId == request.auth.uid && isValidSubmission(incoming()) && exists(/databases/$(database)/documents/tests/$(incoming().testId));
-      allow update: if isSignedIn() && isValidId(submissionId) && get(/databases/$(database)/documents/tests/$(existing().testId)).data.teacherId == request.auth.uid && isValidSubmission(incoming()) && incoming().studentId == existing().studentId && incoming().testId == existing().testId;
+      allow update: if isSignedIn() && isValidId(submissionId) && exists(/databases/$(database)/documents/tests/$(existing().testId)) && get(/databases/$(database)/documents/tests/$(existing().testId)).data.teacherId == request.auth.uid && isValidSubmission(incoming()) && incoming().studentId == existing().studentId && incoming().testId == existing().testId;
+      allow delete: if isSignedIn() && isValidId(submissionId) && (
+        isAdmin() ||
+        (exists(/databases/$(database)/documents/tests/$(existing().testId)) && get(/databases/$(database)/documents/tests/$(existing().testId)).data.teacherId == request.auth.uid)
+      );
     }
   }
 }

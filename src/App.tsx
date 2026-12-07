@@ -16,6 +16,7 @@ import {
 } from './firebaseConfig';
 import { restoreJwtSession } from './services/apiClient';
 import {
+  deleteExamTest,
   ensureDemoSeeded,
   getExamTestById,
   isAdminUser,
@@ -126,12 +127,16 @@ function ExamFlowRoot() {
         }
 
         if (pendingTestId) {
-          const found = await getExamTestById(
-            pendingTestId,
-            !isFirebaseConfigured
-          );
-          if (mounted && found) {
-            setPendingTestMeta(found);
+          try {
+            const found = await getExamTestById(
+              pendingTestId,
+              !isFirebaseConfigured
+            );
+            if (mounted && found) {
+              setPendingTestMeta(found);
+            }
+          } catch {
+            // Non-blocking pre-auth test metadata lookup
           }
         }
 
@@ -242,11 +247,23 @@ function ExamFlowRoot() {
         if (pendingTestId) {
           const target = await getExamTestById(pendingTestId, useDemoMode);
           if (!active) return;
-          if (target) {
+          if (target && (target.published || user.role === 'teacher')) {
             setActiveTest(target);
             setActiveView('take_test');
+          } else {
+            setDataError('This exam is no longer available or has been deleted.');
           }
           setPendingTestId(null);
+          setPendingTestMeta(null);
+          if (window.location.search.includes('testId=')) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('testId');
+            window.history.replaceState(
+              null,
+              '',
+              url.pathname + url.search + url.hash
+            );
+          }
         }
       } catch (err) {
         if (active) {
@@ -334,6 +351,19 @@ function ExamFlowRoot() {
       await refreshData(user, useDemoMode);
     }
     return saved;
+  };
+
+  const handleDeleteTest = async (testToDelete: ExamTest): Promise<void> => {
+    await deleteExamTest(testToDelete.id, useDemoMode);
+    if (draftTest?.id === testToDelete.id) {
+      setDraftTest(null);
+    }
+    if (activeTest?.id === testToDelete.id) {
+      setActiveTest(null);
+    }
+    if (user) {
+      await refreshData(user, useDemoMode);
+    }
   };
 
   const handleSubmitted = async (submission: Submission) => {
@@ -492,6 +522,7 @@ function ExamFlowRoot() {
                 setActiveTest(test);
                 setActiveView('take_test');
               }}
+              onDeleteTest={handleDeleteTest}
             />
           ) : (
             <StudentDashboard

@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Shield,
   Sparkles,
+  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -46,6 +47,7 @@ interface TeacherDashboardProps {
   onCreateNew: () => void;
   onEditTest: (test: ExamTest) => void;
   onPreviewTest: (test: ExamTest) => void;
+  onDeleteTest: (test: ExamTest) => Promise<void>;
 }
 
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
@@ -55,6 +57,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   onCreateNew,
   onEditTest,
   onPreviewTest,
+  onDeleteTest,
 }) => {
   const [selectedTestId, setSelectedTestId] = useState<string | null>(
     tests[0]?.id || null
@@ -70,6 +73,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   );
   const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [testToDelete, setTestToDelete] = useState<ExamTest | null>(null);
+  const [deletingTest, setDeletingTest] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const selectedTest = tests.find((t) => t.id === selectedTestId) || tests[0];
 
@@ -107,6 +113,30 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     navigator.clipboard.writeText(url);
     setCopiedId(testId);
     setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleConfirmDeleteTest = async () => {
+    if (!testToDelete || deletingTest) return;
+    setDeletingTest(true);
+    setDeleteError(null);
+    try {
+      const targetId = testToDelete.id;
+      await onDeleteTest(testToDelete);
+      if (inspectingSub?.testId === targetId) {
+        setInspectingSub(null);
+      }
+      if (violationLogSub?.testId === targetId) {
+        setViolationLogSub(null);
+      }
+      if (selectedTestId === targetId) {
+        setSelectedTestId(null);
+      }
+      setTestToDelete(null);
+    } catch (err) {
+      setDeleteError(extractReadableError(err));
+    } finally {
+      setDeletingTest(false);
+    }
   };
 
   const handleAiVerifyResult = async (
@@ -357,10 +387,21 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       <button
                         type="button"
                         onClick={() => onPreviewTest(test)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/60 rounded-md cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#4A5759] bg-[#F7E1D7] hover:bg-[#B0C4B1]/60 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Eye className="w-3 h-3" />
                         Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setTestToDelete(test);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#4A5759] bg-[#F7E1D7] hover:bg-[#EDAFB8] rounded-md whitespace-nowrap shrink-0 cursor-pointer ml-auto"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Delete
                       </button>
                     </div>
                   </div>
@@ -738,6 +779,90 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Delete Exam Confirmation Modal */}
+      {testToDelete ? (
+        <div className="fixed inset-0 z-50 bg-[#4A5759]/50 flex items-center justify-center p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-exam-modal-title"
+            className="bg-white border border-[#DEDBD2] rounded-2xl max-w-md w-full p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-[#4A5759] shrink-0" />
+                <h3
+                  id="delete-exam-modal-title"
+                  className="text-base font-bold text-[#4A5759]"
+                >
+                  Delete Exam?
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={deletingTest}
+                onClick={() => {
+                  setTestToDelete(null);
+                  setDeleteError(null);
+                }}
+                aria-label="Close"
+                className="text-[#4A5759]/75 hover:text-[#4A5759] disabled:opacity-50 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs text-[#4A5759]">
+              <p className="font-semibold text-sm text-[#4A5759] break-words">
+                {testToDelete.title}
+              </p>
+              <p className="text-[#4A5759]/80 leading-relaxed">
+                This permanently deletes the exam and all student submissions
+                for it from the database and student dashboards.
+              </p>
+            </div>
+
+            {deleteError ? (
+              <div className="p-3 bg-[#EDAFB8]/35 border border-[#EDAFB8] rounded-lg text-xs font-medium text-[#4A5759]">
+                {deleteError}
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={deletingTest}
+                onClick={() => {
+                  setTestToDelete(null);
+                  setDeleteError(null);
+                }}
+                className="px-4 py-2 text-xs font-semibold text-[#4A5759] bg-[#F7E1D7] hover:bg-[#F7E1D7]/80 border border-[#DEDBD2] disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingTest}
+                onClick={() => void handleConfirmDeleteTest()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#4A5759] bg-[#EDAFB8] hover:bg-[#EDAFB8]/85 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {deletingTest ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Deleting...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete Exam
+                  </>
+                )}
+              </button>
             </div>
           </div>
         </div>
