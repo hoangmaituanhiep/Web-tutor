@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { ExamTest, Submission, UserProfile } from '../types/exam';
 import { formatDuration, formatScoreValue } from '../utils/grading';
+import { StudentGradeChart } from './StudentGradeChart';
 
 const BUILT_IN_DEMO_TEST_IDS = new Set([
   'demo-ielts-academic-01',
@@ -183,6 +184,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </div>
         )}
       </section>
+
+      {/* Grade History Chart */}
+      <StudentGradeChart
+        tests={tests}
+        submissions={visibleSubmissions}
+        loading={loading}
+        onViewSubmission={onViewSubmission}
+      />
 
       {/* Past Submissions */}
       <section className="space-y-4">

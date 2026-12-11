@@ -16,6 +16,7 @@ import {
   requestDeviceNotificationPermission,
   setDeviceNotificationsEnabled,
 } from '../utils/deviceNotifications';
+import logoImg from '../assets/images/logo.png';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type AppView =
@@ -53,6 +54,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isTeacher = user.role === 'teacher';
   const isAdmin = isAdminUser(user);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
   const [actingId, setActingId] = useState<string | null>(null);
   const [devicePerm, setDevicePerm] = useState(() =>
     getDeviceNotificationPermission()
@@ -110,9 +112,22 @@ export const Navbar: React.FC<NavbarProps> = ({
         <button
           type="button"
           onClick={() => onNavigate('dashboard')}
-          className="text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer hover:text-[#F7E1D7] transition-colors"
+          aria-label="Web-tutor"
+          className="inline-flex items-center shrink-0 rounded-lg cursor-pointer hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F7E1D7]"
         >
-          Web-tutor
+          {logoFailed ? (
+            <span className="text-xl font-bold tracking-tight text-white whitespace-nowrap">
+              Web-tutor
+            </span>
+          ) : (
+            <img
+              src={logoImg}
+              alt="Web-tutor"
+              referrerPolicy="no-referrer"
+              onError={() => setLogoFailed(true)}
+              className="h-11 w-11 object-contain object-bottom rounded-lg bg-[#DEDBD2]/90 pt-0.5"
+            />
+          )}
         </button>
 
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
