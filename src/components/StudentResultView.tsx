@@ -118,7 +118,7 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-[#DEDBD2]">
+    <div className="min-h-full bg-[#DEDBD2]">
       {canReveal && test && test.audioTracks.length > 0 ? (
         <AudioPlayerBar
           track={test.audioTracks[0]}

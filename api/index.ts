@@ -1171,6 +1171,56 @@ export function createApiApp(): express.Express {
     }
   );
 
+  app.delete(
+    '/api/admin/teachers/:uid',
+    requireCsrfForMutation,
+    requireAdmin,
+    (req: Request, res: Response) => {
+      try {
+        const uid = req.params.uid;
+        const existing = demoTeachersByUid.get(uid);
+        if (existing) {
+          if (existing.verified) {
+            res.status(400).json({
+              error: 'Revoke verification before removing a verified teacher.',
+            });
+            return;
+          }
+          demoTeachersByUid.delete(uid);
+          if (existing.email) {
+            demoTeacherUidByEmail.delete(existing.email.toLowerCase());
+          }
+        }
+        for (const [emailKey, mappedUid] of demoTeacherUidByEmail.entries()) {
+          if (mappedUid === uid) {
+            demoTeacherUidByEmail.delete(emailKey);
+          }
+        }
+        for (let i = serverNotifications.length - 1; i >= 0; i -= 1) {
+          const notif = serverNotifications[i];
+          if (
+            notif.targetUserId === uid ||
+            notif.recipientUid === uid ||
+            (existing?.email &&
+              notif.targetUserEmail?.toLowerCase() ===
+                existing.email.toLowerCase())
+          ) {
+            serverNotifications.splice(i, 1);
+          }
+        }
+        res.json({ ok: true, uid });
+      } catch (err) {
+        console.error('Error in DELETE /api/admin/teachers/:uid:', err);
+        res.status(500).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed to delete pending teacher account.',
+        });
+      }
+    }
+  );
+
   app.post(
     '/api/ai/parse-exam',
     requireCsrfForMutation,

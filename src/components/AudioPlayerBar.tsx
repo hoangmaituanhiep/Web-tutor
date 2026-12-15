@@ -118,7 +118,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
-    <div className="sticky top-16 z-20 bg-[#F7E1D7] border-b border-[#DEDBD2] px-6 py-3">
+    <div className="sticky top-0 z-20 bg-[#F7E1D7] border-b border-[#DEDBD2] px-6 py-3">
       <audio
         ref={audioRef}
         src={srcUrl || undefined}

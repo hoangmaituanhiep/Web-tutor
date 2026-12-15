@@ -576,7 +576,7 @@ function ExamFlowRoot() {
     !(activeView === 'student_result' && Boolean(activeSubmission));
 
   return (
-    <div className="min-h-screen bg-[#DEDBD2] flex flex-col">
+    <div className="h-screen overflow-hidden bg-[#DEDBD2] flex flex-col">
       <OfflineIndicator />
       <Navbar
         user={user}
@@ -591,42 +591,7 @@ function ExamFlowRoot() {
         onSignOut={handleSignOut}
       />
 
-      {dataError ? (
-        <div className="relative z-10 max-w-[1320px] w-full mx-auto px-6 pt-4">
-          <div
-            role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#F7E1D7] border border-[#EDAFB8] text-[#4A5759] text-xs"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-[#4A5759]" />
-              <span className="font-medium truncate">{dataError}</span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={loadingData}
-                onClick={() => void refreshData(user, useDemoMode)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 disabled:opacity-60 rounded-md cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 ${loadingData ? 'animate-spin' : ''}`}
-                />
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={() => setDataError(null)}
-                aria-label="Dismiss"
-                className="p-1 text-[#4A5759]/75 hover:text-[#4A5759] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      <main className="relative flex-1">
+      <main className="relative flex-1 min-h-0 overflow-y-auto">
         {isDashboardView ? (
           <div
             aria-hidden="true"
@@ -639,7 +604,43 @@ function ExamFlowRoot() {
             />
           </div>
         ) : null}
-        <div className="relative z-10">
+
+        {dataError ? (
+          <div className="relative max-w-[1320px] w-full mx-auto px-6 pt-4">
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#F7E1D7] border border-[#EDAFB8] text-[#4A5759] text-xs"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-[#4A5759]" />
+                <span className="font-medium truncate">{dataError}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={loadingData}
+                  onClick={() => void refreshData(user, useDemoMode)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 disabled:opacity-60 rounded-md cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${loadingData ? 'animate-spin' : ''}`}
+                  />
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDataError(null)}
+                  aria-label="Dismiss"
+                  className="p-1 text-[#4A5759]/75 hover:text-[#4A5759] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="relative">
           {activeView === 'admin_verify' && isAdminUser(user) ? (
             <AdminVerificationPanel
               useDemoMode={useDemoMode}

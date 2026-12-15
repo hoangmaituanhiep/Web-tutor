@@ -107,7 +107,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-30 bg-[#4A5759] text-white border-b border-[#DEDBD2]/30">
+    <header className="relative z-30 shrink-0 bg-[#4A5759] text-white border-b border-[#DEDBD2]/30">
       <div className="max-w-[1360px] mx-auto px-6 h-16 flex items-center justify-between gap-6">
         <button
           type="button"

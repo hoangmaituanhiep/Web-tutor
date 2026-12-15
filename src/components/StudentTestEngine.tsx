@@ -984,7 +984,11 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
               className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
             >
               {/* Left side: Writing topic + optional image */}
-              <div className="lg:col-span-5 bg-white border border-[#DEDBD2] rounded-xl p-6 space-y-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto select-text">
+              <div
+                className={`lg:col-span-5 bg-white border border-[#DEDBD2] rounded-xl p-6 space-y-4 lg:sticky ${
+                  activeTrack ? 'lg:top-20' : 'lg:top-6'
+                } lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto select-text`}
+              >
                 <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#DEDBD2]">
                   <div className="flex items-center gap-2 text-xs text-[#4A5759]">
                     <span className="font-mono font-bold">
@@ -1133,7 +1137,7 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
 
   return (
     <div
-      className={`min-h-screen bg-[#DEDBD2] flex flex-col ${
+      className={`h-screen overflow-hidden bg-[#DEDBD2] flex flex-col ${
         monitorConfig.enabled ? 'select-none' : ''
       }`}
       onContextMenu={(e) => {
@@ -1162,7 +1166,7 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
       }}
     >
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-[#4A5759] text-white border-b border-[#DEDBD2]/30">
+      <header className="relative z-30 shrink-0 bg-[#4A5759] text-white border-b border-[#DEDBD2]/30">
         <div className="max-w-[1360px] mx-auto px-6 h-16 flex items-center justify-between gap-4">
           <div className="min-w-0 flex-1">
             <div className="text-sm font-bold text-white truncate">
@@ -1233,7 +1237,8 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
         </div>
       </header>
 
-      {/* Immediate Violation Warning Banner */}
+      <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
+        {/* Immediate Violation Warning Banner */}
       {warningMessage ? (
         <div className="bg-[#EDAFB8] border-b border-[#4A5759]/25 px-6 py-2.5">
           <div className="max-w-[1360px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1383,7 +1388,7 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
       ) : null}
 
       <main
-        className="flex-1 max-w-[1360px] w-full mx-auto px-6 pt-6 pb-12"
+        className="flex-1 max-w-[1360px] w-full mx-auto px-6 pt-6 pb-16"
         onMouseUp={() => {
           if (highlightMode && currentSection) {
             handleHighlightSelection(currentSection.id);
@@ -1419,7 +1424,11 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                 currentSection.layoutType === 'cloze') &&
               (currentSection.passageText || '').trim().length > 0 ? (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <div className="lg:col-span-6 bg-white border border-[#DEDBD2] rounded-xl p-6 lg:sticky lg:top-24 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto select-text">
+                <div
+                  className={`lg:col-span-6 bg-white border border-[#DEDBD2] rounded-xl p-6 lg:sticky ${
+                    activeTrack ? 'lg:top-20' : 'lg:top-6'
+                  } lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto select-text`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-[#DEDBD2]">
                     <h3 className="text-base font-bold text-[#4A5759]">
                       {currentSection.passageTitle || 'Passage'}
@@ -1532,12 +1541,13 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
           </>
         ) : null}
       </main>
+      </div>
 
-      {/* Minimalist iOS Fixed Toolbar (~12px height) */}
+      {/* Floating Study Toolbar (scaled up 200%) */}
       <div
         role="toolbar"
         aria-label="Local study tools"
-        className="fixed bottom-2.5 left-1/2 -translate-x-1/2 z-40 h-3 inline-flex items-center gap-1.5 px-2.5 rounded-full bg-white/85 backdrop-blur-md ring-1 ring-[#4A5759]/20 shadow-sm"
+        className="fixed bottom-3 left-1/2 -translate-x-1/2 z-40 h-8 inline-flex items-center gap-3 px-5 rounded-full bg-white/90 backdrop-blur-md ring-1 ring-[#4A5759]/20 shadow-md"
       >
         <button
           type="button"
@@ -1553,13 +1563,13 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
               ? 'Highlight mode active (select text to highlight)'
               : 'Highlight selected text or toggle highlight mode'
           }
-          className={`h-full inline-flex items-center gap-1 px-1.5 rounded-full text-[9px] leading-none font-semibold tracking-tight transition-colors cursor-pointer ${
+          className={`h-full inline-flex items-center gap-2 px-3 rounded-full text-sm leading-none font-semibold tracking-tight transition-colors cursor-pointer ${
             highlightMode
               ? 'bg-[#EDAFB8]/75 text-[#4A5759]'
               : 'text-[#4A5759] hover:bg-[#F7E1D7]/70'
           }`}
         >
-          <Highlighter className="w-2.5 h-2.5 shrink-0" />
+          <Highlighter className="w-5 h-5 shrink-0" />
           <span>Highlight</span>
         </button>
 
@@ -1573,30 +1583,30 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
             }
             title="Clear local highlights in this section"
             aria-label="Clear local highlights"
-            className="h-full inline-flex items-center px-1 rounded-full text-[#4A5759]/75 hover:text-[#4A5759] hover:bg-[#F7E1D7]/70 transition-colors cursor-pointer"
+            className="h-full inline-flex items-center px-2 rounded-full text-[#4A5759]/75 hover:text-[#4A5759] hover:bg-[#F7E1D7]/70 transition-colors cursor-pointer"
           >
-            <Eraser className="w-2.5 h-2.5 shrink-0" />
+            <Eraser className="w-5 h-5 shrink-0" />
           </button>
         ) : null}
 
-        <span aria-hidden="true" className="w-px h-2 bg-[#4A5759]/20" />
+        <span aria-hidden="true" className="w-px h-4 bg-[#4A5759]/20" />
 
         <button
           type="button"
           onClick={() => setNoteOverlayOpen((prev) => !prev)}
           title="Open local scratchpad note"
-          className={`h-full inline-flex items-center gap-1 px-1.5 rounded-full text-[9px] leading-none font-semibold tracking-tight transition-colors cursor-pointer ${
+          className={`h-full inline-flex items-center gap-2 px-3 rounded-full text-sm leading-none font-semibold tracking-tight transition-colors cursor-pointer ${
             noteOverlayOpen
               ? 'bg-[#B0C4B1]/70 text-[#4A5759]'
               : 'text-[#4A5759] hover:bg-[#F7E1D7]/70'
           }`}
         >
-          <StickyNote className="w-2.5 h-2.5 shrink-0" />
+          <StickyNote className="w-5 h-5 shrink-0" />
           <span>Note</span>
           {localNote.trim().length > 0 ? (
             <span
               aria-hidden="true"
-              className="w-1.5 h-1.5 rounded-full bg-[#4A5759]"
+              className="w-2.5 h-2.5 rounded-full bg-[#4A5759]"
             />
           ) : null}
         </button>
@@ -1607,7 +1617,7 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
         <div
           role="dialog"
           aria-label="Local scratchpad note"
-          className="fixed bottom-8 right-4 sm:right-6 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl bg-white/95 backdrop-blur-xl ring-1 ring-[#4A5759]/15 shadow-2xl overflow-hidden select-text"
+          className="fixed bottom-14 right-4 sm:right-6 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl bg-white/95 backdrop-blur-xl ring-1 ring-[#4A5759]/15 shadow-2xl overflow-hidden select-text"
         >
           <div className="px-3.5 py-2.5 bg-[#F7E1D7]/75 border-b border-[#DEDBD2] flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">

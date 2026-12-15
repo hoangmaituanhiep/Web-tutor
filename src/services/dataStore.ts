@@ -1532,6 +1532,107 @@ export async function setTeacherAccountVerified(
   return updated;
 }
 
+export async function deletePendingTeacherAccount(
+  teacher: TeacherAccountRecord,
+  useDemoMode: boolean
+): Promise<void> {
+  if (teacher.verified) {
+    throw new Error('Revoke verification before removing this teacher.');
+  }
+
+  if (!useDemoMode && isFirebaseConfigured && db) {
+    try {
+      await deleteDoc(doc(db, 'teacher_accounts', teacher.uid));
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) {
+        handleFirestoreError(
+          err,
+          OperationType.DELETE,
+          `teacher_accounts/${teacher.uid}`
+        );
+      }
+    }
+
+    try {
+      await deleteDoc(doc(db, 'users', teacher.uid));
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) {
+        handleFirestoreError(
+          err,
+          OperationType.DELETE,
+          `users/${teacher.uid}`
+        );
+      }
+    }
+
+    try {
+      await deleteDoc(doc(db, 'notifications', `notif_req_${teacher.uid}`));
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) {
+        handleFirestoreError(
+          err,
+          OperationType.DELETE,
+          `notifications/notif_req_${teacher.uid}`
+        );
+      }
+    }
+
+    try {
+      const notifSnap = await getDocs(
+        query(
+          collection(db, 'notifications'),
+          where('targetUserId', '==', teacher.uid),
+          limit(50)
+        )
+      );
+      if (!notifSnap.empty) {
+        const batch = writeBatch(db);
+        notifSnap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) {
+        handleFirestoreError(err, OperationType.DELETE, 'notifications');
+      }
+    }
+  }
+
+  try {
+    await apiFetch(
+      `/api/admin/teachers/${encodeURIComponent(teacher.uid)}`,
+      { method: 'DELETE' }
+    );
+  } catch {
+    // Ignore if offline in demo
+  }
+
+  const normalizedEmail = teacher.email.trim().toLowerCase();
+  const localTeachers = readJson<TeacherAccountRecord[]>(
+    LS_TEACHER_ACCOUNTS_KEY,
+    []
+  ).filter(
+    (t) =>
+      t.uid !== teacher.uid &&
+      t.email.trim().toLowerCase() !== normalizedEmail
+  );
+  writeJson(LS_TEACHER_ACCOUNTS_KEY, localTeachers);
+
+  const users = readJson<Record<string, UserProfile>>(LS_USERS_KEY, {});
+  if (users[normalizedEmail]) {
+    delete users[normalizedEmail];
+    writeJson(LS_USERS_KEY, users);
+  }
+
+  const demoNotifs = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, []).filter(
+    (n) =>
+      n.targetUserId !== teacher.uid &&
+      n.recipientUid !== teacher.uid &&
+      (n.targetUserEmail || '').trim().toLowerCase() !== normalizedEmail
+  );
+  writeJson(LS_NOTIFICATIONS_KEY, demoNotifs);
+  notifyDemoStoreChanged();
+}
+
 export async function listNotifications(
   user: UserProfile,
   useDemoMode: boolean

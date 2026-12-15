@@ -1126,7 +1126,7 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
 
         {/* Right: Settings */}
         <div className="lg:col-span-5">
-          <div className="bg-white border border-[#DEDBD2] rounded-xl p-5 space-y-4 sticky top-24">
+          <div className="bg-white border border-[#DEDBD2] rounded-xl p-5 space-y-4 sticky top-6">
             <h2 className="text-sm font-bold text-[#4A5759] pb-3 border-b border-[#DEDBD2]">
               Settings
             </h2>

@@ -4,9 +4,11 @@ import {
   Clock,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
+  deletePendingTeacherAccount,
   listTeacherAccounts,
   setTeacherAccountVerified,
 } from '../services/dataStore';
@@ -35,6 +37,7 @@ export const AdminVerificationPanel: React.FC<AdminVerificationPanelProps> = ({
   const [teachers, setTeachers] = useState<TeacherAccountRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [updatingUid, setUpdatingUid] = useState<string | null>(null);
+  const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadTeachers = useCallback(async () => {
@@ -59,6 +62,7 @@ export const AdminVerificationPanel: React.FC<AdminVerificationPanelProps> = ({
     nextVerified: boolean
   ) => {
     setUpdatingUid(teacher.uid);
+    setConfirmRemoveUid(null);
     setError(null);
     try {
       const updated = await setTeacherAccountVerified(
@@ -69,6 +73,21 @@ export const AdminVerificationPanel: React.FC<AdminVerificationPanelProps> = ({
       setTeachers((prev) =>
         prev.map((item) => (item.uid === updated.uid ? updated : item))
       );
+      onUpdated();
+    } catch (err) {
+      setError(extractError(err));
+    } finally {
+      setUpdatingUid(null);
+    }
+  };
+
+  const handleRemovePendingTeacher = async (teacher: TeacherAccountRecord) => {
+    setUpdatingUid(teacher.uid);
+    setError(null);
+    try {
+      await deletePendingTeacherAccount(teacher, useDemoMode);
+      setTeachers((prev) => prev.filter((item) => item.uid !== teacher.uid));
+      setConfirmRemoveUid(null);
       onUpdated();
     } catch (err) {
       setError(extractError(err));
@@ -198,18 +217,51 @@ export const AdminVerificationPanel: React.FC<AdminVerificationPanelProps> = ({
                             <XCircle className="w-3.5 h-3.5" />
                             Revoke
                           </button>
+                        ) : confirmRemoveUid === teacher.uid ? (
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleRemovePendingTeacher(teacher)
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#EDAFB8] hover:bg-[#EDAFB8]/85 text-[#4A5759] disabled:opacity-60 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmRemoveUid(null)}
+                              className="inline-flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#DEDBD2] hover:bg-[#DEDBD2]/80 text-[#4A5759] disabled:opacity-60 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
                         ) : (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              void handleToggleVerify(teacher, true)
-                            }
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 text-[#4A5759] disabled:opacity-60 cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Verify
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleToggleVerify(teacher, true)
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 text-[#4A5759] disabled:opacity-60 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Verify
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmRemoveUid(teacher.uid)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#EDAFB8]/75 hover:bg-[#EDAFB8] text-[#4A5759] disabled:opacity-60 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Remove
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
