@@ -609,6 +609,189 @@ function clampGradeScore(
   return Math.round(clamped * 100) / 100;
 }
 
+function getOpenRouterApiKey(): string {
+  const apiKey = (
+    process.env.OPEN_ROUTER_API ||
+    process.env.OPENROUTER_API_KEY ||
+    process.env.OPEN_ROUTER_API_KEY ||
+    ''
+  ).trim();
+  if (!apiKey || apiKey === 'MY_OPEN_ROUTER_API') {
+    throw new Error(
+      'OPEN_ROUTER_API is not configured. Please add it in Settings > Secrets.'
+    );
+  }
+  return apiKey;
+}
+
+function extractOpenRouterMessageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (
+          part &&
+          typeof part === 'object' &&
+          'text' in part &&
+          typeof (part as { text?: unknown }).text === 'string'
+        ) {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .join('\n');
+  }
+  return '';
+}
+
+function parseGradingJsonPayload(rawText: string): Record<string, unknown> {
+  const stripped = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  try {
+    const direct = JSON.parse(stripped) as unknown;
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      return direct as Record<string, unknown>;
+    }
+    if (typeof direct === 'number' && Number.isFinite(direct)) {
+      return { score: direct };
+    }
+  } catch {
+    // Fall through to substring extraction
+  }
+
+  const objMatch = /\{[\s\S]*\}/.exec(stripped);
+  if (objMatch) {
+    const parsed = JSON.parse(objMatch[0]) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  }
+
+  const numMatch = /-?\d+(?:\.\d+)?/.exec(stripped);
+  if (numMatch) {
+    return { score: Number(numMatch[0]) };
+  }
+
+  throw new Error('OpenRouter returned an unreadable grading payload.');
+}
+
+async function callOpenRouterWritingGrader(params: {
+  apiKey: string;
+  systemPrompt: string;
+  userPrompt: string;
+  imageDataUrl?: string;
+}): Promise<Record<string, unknown>> {
+  const model =
+    (process.env.OPEN_ROUTER_MODEL || 'openrouter/free').trim() ||
+    'openrouter/free';
+  const appUrl =
+    process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
+      ? process.env.APP_URL
+      : process.env.VERCEL_URL
+        ? `https://${process.env.VERCEL_URL}`
+        : 'http://localhost:3000';
+
+  const sendRequest = async (opts: {
+    includeImage: boolean;
+    useResponseFormat: boolean;
+  }) => {
+    const userContent =
+      opts.includeImage && params.imageDataUrl
+        ? [
+            { type: 'text', text: params.userPrompt },
+            {
+              type: 'image_url',
+              image_url: { url: params.imageDataUrl },
+            },
+          ]
+        : params.userPrompt;
+
+    const payload: Record<string, unknown> = {
+      model,
+      temperature: 0,
+      messages: [
+        { role: 'system', content: params.systemPrompt },
+        { role: 'user', content: userContent },
+      ],
+    };
+
+    if (opts.useResponseFormat) {
+      payload.response_format = { type: 'json_object' };
+    }
+
+    const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': appUrl,
+        'X-Title': 'Web-tutor',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const rawBody = await resp.text();
+    let jsonBody: Record<string, unknown> | null = null;
+    try {
+      jsonBody = JSON.parse(rawBody) as Record<string, unknown>;
+    } catch {
+      // Plain error text
+    }
+
+    if (!resp.ok) {
+      const errObj =
+        jsonBody?.error && typeof jsonBody.error === 'object'
+          ? (jsonBody.error as { message?: unknown })
+          : null;
+      const msg =
+        (typeof errObj?.message === 'string' && errObj.message) ||
+        (typeof jsonBody?.message === 'string' && jsonBody.message) ||
+        rawBody.slice(0, 300) ||
+        `OpenRouter request failed (${resp.status}).`;
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = resp.status;
+      throw err;
+    }
+
+    const choices = Array.isArray(jsonBody?.choices)
+      ? (jsonBody.choices as Array<{ message?: { content?: unknown } }>)
+      : [];
+    const contentText = extractOpenRouterMessageText(
+      choices[0]?.message?.content
+    );
+    if (!contentText.trim()) {
+      throw new Error('OpenRouter returned an empty grading response.');
+    }
+
+    return parseGradingJsonPayload(contentText);
+  };
+
+  try {
+    return await sendRequest({
+      includeImage: Boolean(params.imageDataUrl),
+      useResponseFormat: true,
+    });
+  } catch (firstErr) {
+    const status = (firstErr as { status?: number }).status;
+    const msg =
+      firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+
+    // Retry without response_format or without image if the routed model rejects them
+    if (status === 400 || status === 404 || status === 422 || msg.includes('json') || msg.includes('image') || msg.includes('vision')) {
+      return await sendRequest({
+        includeImage: false,
+        useResponseFormat: false,
+      });
+    }
+    throw firstErr;
+  }
+}
+
 export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
@@ -1757,13 +1940,9 @@ Determine whether the student's sentence is grammatically valid, respects any re
             ? `\nTeacher extra grading focus: ${extraInstructions.trim().slice(0, 600)}`
             : '';
 
-        const ai = getAiClient();
+        const openRouterKey = getOpenRouterApiKey();
 
-        const parts: Array<
-          | { text: string }
-          | { inlineData: { mimeType: string; data: string } }
-        > = [];
-
+        let imageDataUrl: string | undefined;
         if (
           typeof imageBase64 === 'string' &&
           imageBase64.trim() &&
@@ -1771,45 +1950,20 @@ Determine whether the student's sentence is grammatically valid, respects any re
         ) {
           const cleanMime = imageMimeType.toLowerCase().split(';')[0].trim();
           if (ALLOWED_IMAGE_MIMES.has(cleanMime)) {
-            parts.push({
-              inlineData: {
-                mimeType: cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime,
-                data: imageBase64.trim(),
-              },
-            });
+            const safeMime = cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime;
+            imageDataUrl = `data:${safeMime};base64,${imageBase64.trim()}`;
           }
         }
 
         if (gradingMode === 'ielts') {
-          parts.push({
-            text: `TASK PROMPT:\n${promptText}\n\n${wordTargetLine}${extraNote}\n\nCRITERIA MAX POINTS:\n- ta_tr (Task Achievement / Response): ${maxTa}\n- cc (Coherence & Cohesion): ${maxCc}\n- lr (Lexical Resource): ${maxLr}\n- gra (Grammatical Range & Accuracy): ${maxGra}\n\nSTUDENT RESPONSE:\n${studentAnswer.slice(0, 20_000)}`,
+          const parsed = await callOpenRouterWritingGrader({
+            apiKey: openRouterKey,
+            imageDataUrl,
+            systemPrompt:
+              'You are a strict IELTS Writing examiner. Grade the student writing strictly using the 4 IELTS Writing criteria: Task Achievement/Response (ta_tr), Coherence & Cohesion (cc), Lexical Resource (lr), and Grammatical Range & Accuracy (gra). Output ONLY a valid JSON object containing numeric points with exact keys {"ta_tr": number, "cc": number, "lr": number, "gra": number}. Never include explanations, feedback, comments, markdown, or extra text.',
+            userPrompt: `TASK PROMPT:\n${promptText}\n\n${wordTargetLine}${extraNote}\n\nCRITERIA MAX POINTS:\n- ta_tr (Task Achievement / Response): ${maxTa}\n- cc (Coherence & Cohesion): ${maxCc}\n- lr (Lexical Resource): ${maxLr}\n- gra (Grammatical Range & Accuracy): ${maxGra}\n\nSTUDENT RESPONSE:\n${studentAnswer.slice(0, 20_000)}\n\nReturn ONLY JSON: {"ta_tr": <number>, "cc": <number>, "lr": <number>, "gra": <number>}`,
           });
 
-          const response = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: { parts },
-            config: {
-              systemInstruction:
-                'You are a strict IELTS Writing examiner. Grade the student writing strictly using IELTS Writing criteria: Task Achievement/Response (ta_tr), Coherence & Cohesion (cc), Lexical Resource (lr), and Grammatical Range & Accuracy (gra). Output ONLY numeric point scores in the JSON fields. Never include explanations, feedback, comments, or prose.',
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  ta_tr: { type: Type.NUMBER },
-                  cc: { type: Type.NUMBER },
-                  lr: { type: Type.NUMBER },
-                  gra: { type: Type.NUMBER },
-                },
-                required: ['ta_tr', 'cc', 'lr', 'gra'],
-              },
-            },
-          });
-
-          const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<
-            string,
-            unknown
-          >;
           const ta_tr = clampGradeScore(parsed.ta_tr, maxTa, useHalfBand);
           const cc = clampGradeScore(parsed.cc, maxCc, useHalfBand);
           const lr = clampGradeScore(parsed.lr, maxLr, useHalfBand);
@@ -1829,32 +1983,14 @@ Determine whether the student's sentence is grammatically valid, respects any re
           return;
         }
 
-        parts.push({
-          text: `TASK PROMPT:\n${promptText}\n\n${wordTargetLine}${extraNote}\n\nMAXIMUM POINTS: ${safeMaxPoints}\n\nSTUDENT RESPONSE:\n${studentAnswer.slice(0, 20_000)}`,
+        const parsed = await callOpenRouterWritingGrader({
+          apiKey: openRouterKey,
+          imageDataUrl,
+          systemPrompt:
+            'You are a strict English writing examiner. Grade the student writing on task completion, clarity, organization, vocabulary, and grammar out of the given MAXIMUM POINTS. Output ONLY a valid JSON object containing the numeric point score with exact key {"score": number}. Never include explanations, feedback, comments, markdown, or extra text.',
+          userPrompt: `TASK PROMPT:\n${promptText}\n\n${wordTargetLine}${extraNote}\n\nMAXIMUM POINTS: ${safeMaxPoints}\n\nSTUDENT RESPONSE:\n${studentAnswer.slice(0, 20_000)}\n\nReturn ONLY JSON: {"score": <number>}`,
         });
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: { parts },
-          config: {
-            systemInstruction:
-              'You are a strict English writing examiner. Grade the student writing on task completion, clarity, organization, vocabulary, and grammar out of the given MAXIMUM POINTS. Output ONLY the numeric score in the JSON field. Never include explanations, feedback, comments, or prose.',
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                score: { type: Type.NUMBER },
-              },
-              required: ['score'],
-            },
-          },
-        });
-
-        const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<
-          string,
-          unknown
-        >;
         const score = clampGradeScore(parsed.score, safeMaxPoints, useHalfBand);
 
         res.json({
@@ -1862,7 +1998,7 @@ Determine whether the student's sentence is grammatically valid, respects any re
           score,
         });
       } catch (error) {
-        console.error('Error in /api/ai/grade-writing:', error);
+        console.error('Error in /api/ai/grade-writing (OpenRouter):', error);
         res.status(500).json({
           error:
             error instanceof Error
