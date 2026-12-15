@@ -14,6 +14,15 @@ export interface ParsedMarkdownExam {
 
 export const MARKDOWN_TEMPLATE = `# Academic English & IELTS Practice
 
+## Section: Multiple Choice [type: mcq]
+
+1. Pronunciation
+A) prop**e**rty
+B) acc**e**ss
+C) poss**e**ssion
+D) Am**e**rican
+Answer: A
+
 ## Section: Listening Notes [type: listening]
 1. Membership deposit amount [limit: 2 words]
 Answer: 15 / fifteen
@@ -26,30 +35,25 @@ D) Garden annex
 Answer: B
 
 ## Section: Cloze Passage [type: cloze]
-> Early maritime navigators found longitude ___1___ to calculate because pendulum clocks proved ___2___ on rolling decks.
+> Early maritime navigators found longitude __3__ to calculate because pendulum clocks proved __4__ on rolling decks.
 
-3. Blank (1)
-A) formidable
-B) trivial
-C) effortless
-D) brief
-Answer: A
+3. Blank (3) [limit: 1 word]
+Answer: difficult / hard
+Explanation: Maritime clocks struggled with ship motion.
 
-4. Blank (2)
-A) steady
-B) unreliable
-C) precise
-D) silent
-Answer: B
+4. Blank (4) [limit: 1 word]
+Answer: unreliable
 
 ## Section: Urban Ecology [type: reading]
 > Paragraph A: Dense native micro-forests planted with organic compost grow up to ten times faster than conventional parkland trees and reduce surrounding street temperatures by 4.2 degrees Celsius.
+---
+List of headings
+**i**, Rapid canopy growth in compact urban plots
+**ii**, Rising municipal maintenance budgets
+---
 
-5. Micro-forests grow slower than conventional parkland trees.
-A) TRUE
-B) FALSE
-C) NOT GIVEN
-Answer: B
+5. Paragraph A -> ____
+Answer: i / I
 
 6. Dense micro-forests reduce street temperatures by up to 4.2 ______. [limit: 2 words]
 Answer: degrees Celsius / degrees
@@ -59,6 +63,9 @@ Answer: degrees Celsius / degrees
 Keyword: NEED
 Starter: Students
 Answer: Students did not need to bring calculators / Students needn't have brought calculators
+
+## Section: Writing [type: writing]
+8. Write a paragraph giving your opinion on urban micro-forests. [min: 120 words; max: 180 words]
 `;
 
 function mapSectionType(rawType: string): {
@@ -84,61 +91,207 @@ function mapSectionType(rawType: string): {
   return { layoutType: 'focused', defaultQuestionType: 'mcq' };
 }
 
-function extractWordLimit(text: string): {
+function extractPromptMetadata(text: string): {
   cleaned: string;
   wordLimit?: number;
   wordLimitText?: string;
+  minWords?: number;
+  maxWords?: number;
+  recommendedWords?: number;
 } {
-  const match = /\[limit:\s*(\d+)\s*words?\]/i.exec(text);
-  if (!match) return { cleaned: text.trim() };
-  const limit = Number(match[1]);
-  const cleaned = text.replace(match[0], '').trim();
+  let cleaned = text.trim();
+  let wordLimit: number | undefined;
+  let wordLimitText: string | undefined;
+  let minWords: number | undefined;
+  let maxWords: number | undefined;
+  let recommendedWords: number | undefined;
+
+  // [limit: 2 words]
+  const limitMatch = /\[limit:\s*(\d+)\s*words?\]/i.exec(cleaned);
+  if (limitMatch) {
+    const limit = Number(limitMatch[1]);
+    cleaned = cleaned.replace(limitMatch[0], '').trim();
+    if (Number.isFinite(limit) && limit > 0) {
+      wordLimit = limit;
+      wordLimitText =
+        limit === 1
+          ? 'NO MORE THAN ONE WORD'
+          : `NO MORE THAN ${limit} WORDS`;
+    }
+  }
+
+  // [min: 70 words; max: 130 words] or [min: 70 words] or [max: 130 words]
+  const rangeBlockRegex =
+    /\[([^\]]*(?:\bmin\s*:\s*\d+|\bmax\s*:\s*\d+)[^\]]*)\]/i;
+  const rangeBlockMatch = rangeBlockRegex.exec(cleaned);
+  if (rangeBlockMatch) {
+    const inner = rangeBlockMatch[1];
+    const minMatch = /\bmin\s*:\s*(\d+)/i.exec(inner);
+    const maxMatch = /\bmax\s*:\s*(\d+)/i.exec(inner);
+    if (minMatch) {
+      const val = Number(minMatch[1]);
+      if (Number.isFinite(val) && val > 0) minWords = val;
+    }
+    if (maxMatch) {
+      const val = Number(maxMatch[1]);
+      if (Number.isFinite(val) && val > 0) maxWords = val;
+    }
+    cleaned = cleaned.replace(rangeBlockMatch[0], '').trim();
+  }
+
+  // Detect "about 100 words" hint in writing prompts when no explicit target exists
+  const aboutMatch = /\babout\s+(\d+)\s+words?\b/i.exec(cleaned);
+  if (aboutMatch) {
+    const target = Number(aboutMatch[1]);
+    if (Number.isFinite(target) && target > 0) {
+      recommendedWords = target;
+    }
+  } else if (minWords && maxWords) {
+    recommendedWords = Math.round((minWords + maxWords) / 2);
+  }
+
   return {
-    cleaned,
-    wordLimit: Number.isFinite(limit) && limit > 0 ? limit : undefined,
-    wordLimitText:
-      limit === 1
-        ? 'NO MORE THAN ONE WORD'
-        : `NO MORE THAN ${limit} WORDS`,
+    cleaned: cleaned.replace(/\s{2,}/g, ' ').trim(),
+    wordLimit: wordLimit ?? maxWords,
+    wordLimitText,
+    minWords,
+    maxWords,
+    recommendedWords,
   };
 }
 
 function normalizePassageBlanks(passage: string): string {
-  // Convert ___1___ or (1) into {{1}} used by StudentTestEngine
+  // Convert __1__, ___1___, or (1) into {{1}} used by StudentTestEngine
   return passage
-    .replace(/___(\d+)___/g, '{{$1}}')
+    .replace(/_{2,}(\d+)_{2,}/g, '{{$1}}')
     .replace(/\((\d+)\)/g, '{{$1}}');
+}
+
+function cleanAnswerKeyVariants(raw: string): string {
+  return raw
+    .split('/')
+    .map((part) =>
+      part
+        .trim()
+        .replace(/^(?:Answer|Asnwer|Anwser|Ans)\s*:\s*/i, '')
+        .trim()
+    )
+    .filter(Boolean)
+    .join(' / ');
+}
+
+function extractRomanHeading(
+  rawLine: string
+): { numeral: string; label: string; optionText: string } | null {
+  const match =
+    /^(?:\*\*)?([ivx]+)(?:\*\*)?\s*[.,:)\-—]\s+(.+)$/i.exec(rawLine.trim());
+  if (!match) return null;
+  const numeral = match[1].toLowerCase();
+  if (!/^(?:x{0,2}(?:ix|iv|v?i{0,3}))$/.test(numeral) || !numeral) {
+    return null;
+  }
+  const label = match[2].trim();
+  if (!label) return null;
+  return {
+    numeral,
+    label,
+    optionText: `${numeral} — ${label}`,
+  };
 }
 
 export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   let suggestedTitle = 'Markdown Exam';
   const sections: ExamSection[] = [];
+  const sectionHeadingsMap = new Map<string, string[]>();
+
   let currentSection: ExamSection | null = null;
   let currentDefaultQType: QuestionType = 'mcq';
   let currentQuestion: ExamQuestion | null = null;
   let passageLines: string[] = [];
   let tableBuffer: string[] = [];
+  let inFenceBlock = false;
+  let fenceLines: string[] = [];
+  let inHeadingList = false;
+  let headingBuffer: string[] = [];
   let hasAnswerKey = false;
+
+  const appendToPassage = (rawBlock: string, withDivider = false) => {
+    if (!currentSection) return;
+    const normalized = normalizePassageBlanks(rawBlock.trim());
+    if (!normalized) return;
+    if (!currentSection.passageText) {
+      currentSection.passageText = normalized;
+    } else if (withDivider) {
+      currentSection.passageText = `${currentSection.passageText}\n\n---\n\n${normalized}`;
+    } else {
+      currentSection.passageText = `${currentSection.passageText}\n\n${normalized}`;
+    }
+  };
 
   const flushPassage = () => {
     if (currentSection && passageLines.length > 0) {
-      const joined = normalizePassageBlanks(passageLines.join('\n').trim());
-      currentSection.passageText = currentSection.passageText
-        ? `${currentSection.passageText}\n\n${joined}`
-        : joined;
+      appendToPassage(passageLines.join('\n'), false);
       passageLines = [];
     }
+  };
+
+  const flushReferenceBlock = (blockLines: string[]) => {
+    if (!currentSection || blockLines.length === 0) return;
+
+    const extractedHeadings = blockLines
+      .map((l) => extractRomanHeading(l))
+      .filter((h): h is NonNullable<typeof h> => h !== null);
+
+    const looksLikeHeadingList =
+      extractedHeadings.length >= 2 ||
+      (extractedHeadings.length >= 1 &&
+        blockLines.some((l) => /list of headings|headings/i.test(l)));
+
+    if (looksLikeHeadingList && extractedHeadings.length > 0) {
+      sectionHeadingsMap.set(
+        currentSection.id,
+        extractedHeadings.map((h) => h.optionText)
+      );
+    }
+
+    const formatted = blockLines
+      .map((raw) => {
+        const trimmed = raw.trim();
+        const heading = extractRomanHeading(trimmed);
+        if (heading) {
+          return `**${heading.numeral}** — ${heading.label}`;
+        }
+        return trimmed;
+      })
+      .join('\n');
+
+    appendToPassage(formatted, Boolean(currentSection.passageText));
+  };
+
+  const flushHeadingBuffer = () => {
+    if (headingBuffer.length > 0) {
+      flushReferenceBlock(headingBuffer);
+      headingBuffer = [];
+    }
+    inHeadingList = false;
+  };
+
+  const flushFenceBlock = () => {
+    if (fenceLines.length > 0) {
+      flushReferenceBlock(fenceLines);
+      fenceLines = [];
+    }
+    inFenceBlock = false;
   };
 
   const flushTableQuestion = () => {
     if (!currentSection || tableBuffer.length === 0) return;
     const rows: FormTableRow[] = [];
     let blankCounter = 1;
-    let firstBlankNum = currentSection.questions.length + 1;
+    const firstBlankNum = currentSection.questions.length + 1;
 
     tableBuffer.forEach((rawRow, rIdx) => {
-      // Skip markdown separator row |---|---|
       if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(rawRow.trim())) {
         return;
       }
@@ -154,7 +307,7 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
         if (isHeader) {
           return { text: cellText, isHeader: true };
         }
-        const blankMatch = /___(\d+)?___|\{\{(\d+)\}\}/.exec(cellText);
+        const blankMatch = /_{2,}(\d+)?_{2,}|\{\{(\d+)\}\}/.exec(cellText);
         if (blankMatch) {
           const bId = `md_blank_${Date.now()}_${blankCounter++}`;
           const bNum = Number(blankMatch[1] || blankMatch[2] || firstBlankNum);
@@ -189,6 +342,7 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
 
   const finalizeQuestion = (q: ExamQuestion | null) => {
     if (!q || !currentSection) return;
+
     // Detect TFNG / YNNG from options
     if (q.options && q.options.length === 3) {
       const upper = q.options.map((o) => o.trim().toUpperCase());
@@ -218,16 +372,56 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
       }
     }
 
+    // Attach parsed List of headings options onto Matching Headings prompts
+    const sectionHeadings = sectionHeadingsMap.get(currentSection.id);
+    if (
+      sectionHeadings &&
+      sectionHeadings.length > 0 &&
+      (!q.options || q.options.length === 0) &&
+      q.type !== 'writing' &&
+      q.type !== 'sentence_rewrite' &&
+      q.type !== 'form_table'
+    ) {
+      const keyVariants = (q.answerKey || '')
+        .split('/')
+        .map((v) => v.trim().toLowerCase())
+        .filter(Boolean);
+      const keyMatchesRomanHeading =
+        keyVariants.length > 0 &&
+        keyVariants.every((v) =>
+          sectionHeadings.some((h) => h.toLowerCase().startsWith(`${v} —`))
+        );
+      const promptLooksLikeHeadingMatch =
+        /->\s*_{2,}|\bparagraph\s+[a-z0-9]+\b|\bmatch(?:ing)?\s+heading/i.test(
+          q.prompt
+        );
+
+      if (keyMatchesRomanHeading || promptLooksLikeHeadingMatch) {
+        q.type = 'matching_headings';
+        q.options = [...sectionHeadings];
+        if (q.answerKey) {
+          const matchedOption = sectionHeadings.find((h) => {
+            const numeral = h.split(' — ')[0].trim().toLowerCase();
+            return keyVariants.includes(numeral);
+          });
+          if (matchedOption) {
+            q.answerKey = matchedOption;
+          }
+        }
+      }
+    }
+
     if (q.answerKey && q.answerKey.trim().length > 0) {
       hasAnswerKey = true;
     }
 
-    // If question has no options and isn't rewrite/form_table/writing, make it gap_fill
+    // If question has no options and isn't rewrite/form_table/writing/matching_headings, make it gap_fill
     if (
       (!q.options || q.options.length === 0) &&
       q.type !== 'sentence_rewrite' &&
       q.type !== 'form_table' &&
-      q.type !== 'writing'
+      q.type !== 'writing' &&
+      q.type !== 'matching_headings'
     ) {
       q.type = 'gap_fill';
     }
@@ -253,6 +447,9 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
 
     if (!line) {
       flushTableQuestion();
+      if (inHeadingList) {
+        flushHeadingBuffer();
+      }
       continue;
     }
 
@@ -264,6 +461,8 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
 
     // H2 Section: ## Section: Name [type: reading]
     if (/^##\s+/.test(line)) {
+      if (inFenceBlock) flushFenceBlock();
+      if (inHeadingList) flushHeadingBuffer();
       finalizeQuestion(currentQuestion);
       currentQuestion = null;
       flushPassage();
@@ -301,6 +500,55 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
       continue;
     }
 
+    // Fence delimiter (---) for List of headings or Summary completion blocks
+    if (/^-{3,}$/.test(line)) {
+      ensureSection();
+      finalizeQuestion(currentQuestion);
+      currentQuestion = null;
+      flushPassage();
+      flushTableQuestion();
+      if (inHeadingList) flushHeadingBuffer();
+
+      if (!inFenceBlock) {
+        inFenceBlock = true;
+        fenceLines = [];
+      } else {
+        flushFenceBlock();
+      }
+      continue;
+    }
+
+    // If inside an unclosed fence block and we encounter a numbered question, flush the block first
+    if (inFenceBlock) {
+      if (/^\d+\.\s+(.+)$/.test(line)) {
+        flushFenceBlock();
+      } else {
+        fenceLines.push(line);
+        continue;
+      }
+    }
+
+    // Standalone "List of headings" block (without --- fence)
+    if (
+      !currentQuestion &&
+      /^list of headings\s*:?$/i.test(line)
+    ) {
+      ensureSection();
+      flushPassage();
+      inHeadingList = true;
+      headingBuffer = [line];
+      continue;
+    }
+
+    if (inHeadingList) {
+      if (extractRomanHeading(line)) {
+        headingBuffer.push(line);
+        continue;
+      } else {
+        flushHeadingBuffer();
+      }
+    }
+
     // Markdown table row
     if (line.startsWith('|') && line.endsWith('|')) {
       ensureSection();
@@ -329,17 +577,24 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
       ensureSection();
       finalizeQuestion(currentQuestion);
       const qNum = Number(qMatch[1]);
-      const { cleaned, wordLimit, wordLimitText } = extractWordLimit(qMatch[2]);
+      const meta = extractPromptMetadata(qMatch[2]);
 
       currentQuestion = {
         id: `q-md-${Date.now()}-${qNum}-${Math.random().toString(36).slice(2, 5)}`,
         number: qNum,
         type: currentDefaultQType,
-        prompt: cleaned,
-        wordLimit,
-        wordLimitText,
+        prompt: meta.cleaned,
+        wordLimit: meta.wordLimit,
+        wordLimitText: meta.wordLimitText,
+        minWords: meta.minWords,
+        recommendedWords: meta.recommendedWords,
         options: [],
-        points: currentDefaultQType === 'sentence_rewrite' ? 2 : 1,
+        points:
+          currentDefaultQType === 'sentence_rewrite'
+            ? 2
+            : currentDefaultQType === 'writing'
+              ? 9
+              : 1,
       };
       continue;
     }
@@ -358,11 +613,13 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
       continue;
     }
 
-    // Answer: ...
-    const ansMatch = /^Answer:\s*(.+)$/i.exec(line);
+    // Answer (tolerant of common typos: Asnwer / Anwser / Ans)
+    const ansMatch = /^(?:Answer|Asnwer|Anwser|Ans)\s*:\s*(.+)$/i.exec(line);
     if (ansMatch && currentQuestion) {
-      currentQuestion.answerKey = ansMatch[1].trim();
-      hasAnswerKey = true;
+      currentQuestion.answerKey = cleanAnswerKeyVariants(ansMatch[1]);
+      if (currentQuestion.answerKey) {
+        hasAnswerKey = true;
+      }
       continue;
     }
 
@@ -384,38 +641,73 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
       continue;
     }
 
-    // Explanation: ...
-    const expMatch = /^Explanation:\s*(.+)$/i.exec(line);
+    // Explanation (tolerant of Explaination)
+    const expMatch = /^(?:Explanation|Explaination)\s*:\s*(.+)$/i.exec(line);
     if (expMatch && currentQuestion) {
       currentQuestion.explanation = expMatch[1].trim();
       continue;
     }
 
-    // TargetWords / MinWords: ...
+    // TargetWords / MinWords / MaxWords: ...
     const minWordsMatch = /^(?:TargetWords|MinWords):\s*(\d+)/i.exec(line);
     if (minWordsMatch && currentQuestion) {
       const target = Number(minWordsMatch[1]);
       if (Number.isFinite(target) && target > 0) {
-        currentQuestion.recommendedWords = target;
+        currentQuestion.recommendedWords =
+          currentQuestion.recommendedWords ?? target;
         currentQuestion.minWords = target;
       }
       continue;
     }
 
-    // Continuation line on active question prompt
+    const maxWordsMatch = /^MaxWords:\s*(\d+)/i.exec(line);
+    if (maxWordsMatch && currentQuestion) {
+      const limit = Number(maxWordsMatch[1]);
+      if (Number.isFinite(limit) && limit > 0) {
+        currentQuestion.wordLimit = limit;
+      }
+      continue;
+    }
+
+    // Continuation line on active question prompt (preserves line break for dialogues)
     if (currentQuestion) {
-      const { cleaned, wordLimit, wordLimitText } = extractWordLimit(line);
-      currentQuestion.prompt = `${currentQuestion.prompt} ${cleaned}`.trim();
-      if (wordLimit) {
-        currentQuestion.wordLimit = wordLimit;
-        currentQuestion.wordLimitText = wordLimitText;
+      const meta = extractPromptMetadata(line);
+      currentQuestion.prompt = meta.cleaned
+        ? `${currentQuestion.prompt}\n${meta.cleaned}`.trim()
+        : currentQuestion.prompt;
+      if (meta.wordLimit) {
+        currentQuestion.wordLimit = meta.wordLimit;
+      }
+      if (meta.wordLimitText) {
+        currentQuestion.wordLimitText = meta.wordLimitText;
+      }
+      if (meta.minWords) {
+        currentQuestion.minWords = meta.minWords;
+      }
+      if (meta.recommendedWords && !currentQuestion.recommendedWords) {
+        currentQuestion.recommendedWords = meta.recommendedWords;
       }
     }
   }
 
+  if (inFenceBlock) flushFenceBlock();
+  if (inHeadingList) flushHeadingBuffer();
   finalizeQuestion(currentQuestion);
   flushPassage();
   flushTableQuestion();
+
+  // Downgrade cloze/reading sections with no passage text to single-column focused layout
+  for (const sec of sections) {
+    const hasPassage = Boolean(sec.passageText && sec.passageText.trim());
+    if (!hasPassage && (sec.layoutType === 'cloze' || sec.layoutType === 'reading')) {
+      sec.layoutType = 'focused';
+      sec.passageTitle = undefined;
+      sec.instructions = 'Answer all items.';
+      sec.questions = sec.questions.map((q) =>
+        q.type === 'cloze_mcq' ? { ...q, type: 'mcq' } : q
+      );
+    }
+  }
 
   return {
     suggestedTitle,

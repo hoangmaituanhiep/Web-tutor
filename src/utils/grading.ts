@@ -7,6 +7,7 @@ import type {
 
 export function normalizeText(val: string): string {
   return val
+    .replace(/\*\*/g, '')
     .trim()
     .replace(/\s+/g, ' ')
     .replace(/[.,!?;:]+$/g, '')
@@ -19,6 +20,13 @@ export function countWords(val: string): number {
   return trimmed.split(/\s+/).length;
 }
 
+function extractLeadingRoman(val: string): string | null {
+  const match = /^([ivx]+)\s*[—\-.:)]/i.exec(val.trim());
+  if (match) return match[1].toLowerCase();
+  const bare = /^([ivx]+)$/i.exec(val.trim());
+  return bare ? bare[1].toLowerCase() : null;
+}
+
 export function matchesAnswerKey(
   studentAnswer: string,
   answerKey: string
@@ -29,7 +37,20 @@ export function matchesAnswerKey(
     .split('/')
     .map((v) => normalizeText(v))
     .filter(Boolean);
-  return variants.includes(normalizedStudent);
+  if (variants.includes(normalizedStudent)) {
+    return true;
+  }
+
+  const studentRoman = extractLeadingRoman(normalizedStudent);
+  if (studentRoman) {
+    return variants.some((variant) => {
+      if (variant === studentRoman) return true;
+      const variantRoman = extractLeadingRoman(variant);
+      return variantRoman !== null && variantRoman === studentRoman;
+    });
+  }
+
+  return false;
 }
 
 export function computeScaledScore(

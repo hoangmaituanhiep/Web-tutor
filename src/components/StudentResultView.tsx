@@ -26,6 +26,7 @@ import {
   computeTrackedChanges,
   sliceTextByAnnotations,
 } from '../utils/writingDiff';
+import { renderFormattedInline } from '../utils/inlineFormat';
 import { AudioPlayerBar } from './AudioPlayerBar';
 
 interface StudentResultViewProps {
@@ -567,8 +568,8 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
                     </div>
                   </div>
 
-                  <p className="text-sm font-medium text-[#4A5759]">
-                    {res.prompt}
+                  <p className="text-sm font-medium text-[#4A5759] whitespace-pre-line">
+                    {renderFormattedInline(res.prompt)}
                   </p>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -577,7 +578,9 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
                         Yours
                       </div>
                       <div className="text-[#4A5759] font-medium">
-                        {res.studentAnswer || '—'}
+                        {res.studentAnswer
+                          ? renderFormattedInline(res.studentAnswer)
+                          : '—'}
                       </div>
                     </div>
                     <div className="p-3 bg-[#B0C4B1]/35 border border-[#B0C4B1] rounded-lg">
@@ -585,7 +588,9 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
                         Key
                       </div>
                       <div className="text-[#4A5759] font-mono">
-                        {res.expectedAnswer || 'Manual'}
+                        {res.expectedAnswer
+                          ? renderFormattedInline(res.expectedAnswer)
+                          : 'Manual'}
                       </div>
                     </div>
                   </div>
@@ -599,7 +604,7 @@ export const StudentResultView: React.FC<StudentResultViewProps> = ({
 
                   {res.explanation ? (
                     <div className="text-xs text-[#4A5759]/80">
-                      {res.explanation}
+                      {renderFormattedInline(res.explanation)}
                     </div>
                   ) : null}
                 </div>

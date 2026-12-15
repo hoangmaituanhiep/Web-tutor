@@ -33,6 +33,7 @@ import {
   getQuestionAnswerSlots,
   gradeSubmission,
 } from '../utils/grading';
+import { renderFormattedInline } from '../utils/inlineFormat';
 import { AudioPlayerBar } from './AudioPlayerBar';
 
 interface StudentTestEngineProps {
@@ -57,34 +58,6 @@ const VIOLATION_LABEL: Record<ViolationType, string> = {
   context_menu: 'Right-click blocked',
 };
 
-function renderHighlightedSegment(
-  segment: string,
-  highlights: PassageHighlight[],
-  keyPrefix: string
-): React.ReactNode {
-  const activeQuotes = highlights
-    .map((h) => h.quote)
-    .filter((q) => q.length >= 2 && segment.includes(q));
-  if (activeQuotes.length === 0) return segment;
-
-  const quote = activeQuotes[0];
-  const idx = segment.indexOf(quote);
-  if (idx < 0) return segment;
-  const before = segment.slice(0, idx);
-  const after = segment.slice(idx + quote.length);
-  return (
-    <React.Fragment key={keyPrefix}>
-      {before
-        ? renderHighlightedSegment(before, highlights, `${keyPrefix}-b`)
-        : null}
-      <mark className="passage-highlight">{quote}</mark>
-      {after
-        ? renderHighlightedSegment(after, highlights, `${keyPrefix}-a`)
-        : null}
-    </React.Fragment>
-  );
-}
-
 function renderPassageWithHighlightsAndBlanks(
   text: string,
   highlights: PassageHighlight[],
@@ -95,9 +68,12 @@ function renderPassageWithHighlightsAndBlanks(
   const paragraphs = text.split(/\n+/);
 
   return paragraphs.map((para, pIdx) => {
+    if (/^-{3,}$/.test(para.trim())) {
+      return <hr key={pIdx} className="my-4 border-[#DEDBD2]" />;
+    }
     const parts = para.split(/(\{\{\d+\}\})/g);
     return (
-      <p key={pIdx} className="mb-4 leading-relaxed text-[15px] text-[#4A5759]">
+      <p key={pIdx} className="mb-3 leading-relaxed text-[15px] text-[#4A5759]">
         {parts.map((part, partIdx) => {
           const match = /^\{\{(\d+)\}\}$/.exec(part);
           if (match) {
@@ -122,7 +98,7 @@ function renderPassageWithHighlightsAndBlanks(
           }
           return (
             <React.Fragment key={`${pIdx}-${partIdx}`}>
-              {renderHighlightedSegment(part, highlights, `${pIdx}-${partIdx}`)}
+              {renderFormattedInline(part, highlights, `${pIdx}-${partIdx}`)}
             </React.Fragment>
           );
         })}
@@ -687,8 +663,8 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                 </>
               ) : null}
             </div>
-            <p className="text-sm font-medium text-[#4A5759] leading-relaxed select-text">
-              {renderHighlightedSegment(
+            <p className="text-sm font-medium text-[#4A5759] leading-relaxed whitespace-pre-line select-text">
+              {renderFormattedInline(
                 q.prompt,
                 currentSectionHighlights,
                 `q-${q.id}-prompt`
@@ -731,6 +707,16 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
           <div className="space-y-2">
             {q.options.map((opt, oIdx) => {
               const selected = currentAns === opt;
+              const romanHeadingMatch =
+                q.type === 'matching_headings'
+                  ? /^([ivx]+)\s+—\s+(.+)$/i.exec(opt.trim())
+                  : null;
+              const badgeText = romanHeadingMatch
+                ? romanHeadingMatch[1].toLowerCase()
+                : String.fromCharCode(65 + oIdx);
+              const displayOptionText = romanHeadingMatch
+                ? romanHeadingMatch[2]
+                : opt;
               return (
                 <button
                   key={oIdx}
@@ -743,17 +729,17 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                   }`}
                 >
                   <span
-                    className={`w-5 h-5 rounded-full border flex items-center justify-center text-xs font-mono shrink-0 ${
+                    className={`min-w-6 h-6 px-1.5 rounded-full border flex items-center justify-center text-xs font-mono shrink-0 ${
                       selected
                         ? 'bg-[#4A5759] border-[#4A5759] text-white'
                         : 'border-[#4A5759]/45 text-[#4A5759]'
                     }`}
                   >
-                    {String.fromCharCode(65 + oIdx)}
+                    {badgeText}
                   </span>
                   <span className="select-text">
-                    {renderHighlightedSegment(
-                      opt,
+                    {renderFormattedInline(
+                      displayOptionText,
                       currentSectionHighlights,
                       `q-${q.id}-opt-${oIdx}`
                     )}
@@ -867,7 +853,7 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                           key={cIdx}
                           className="px-4 py-3 text-[#4A5759]/85 font-medium border-r border-[#DEDBD2] last:border-r-0 select-text"
                         >
-                          {renderHighlightedSegment(
+                          {renderFormattedInline(
                             cell.text,
                             currentSectionHighlights,
                             `q-${q.id}-cell-${rIdx}-${cIdx}`
@@ -928,10 +914,25 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4A5759]/80">
               <span className="font-mono tabular-nums font-semibold text-[#4A5759]">
                 {wordCount} {wordCount === 1 ? 'word' : 'words'}
-                {q.recommendedWords
-                  ? ` / ${q.recommendedWords} target`
-                  : ''}
+                {q.minWords && q.wordLimit
+                  ? ` · Range ${q.minWords}–${q.wordLimit}`
+                  : q.recommendedWords
+                    ? ` / ${q.recommendedWords} target`
+                    : ''}
               </span>
+              {wordCount > 0 &&
+              typeof q.minWords === 'number' &&
+              wordCount < q.minWords ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8]/75 text-[#4A5759] font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Min {q.minWords}w
+                </span>
+              ) : typeof q.wordLimit === 'number' && wordCount > q.wordLimit ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8] text-[#4A5759] font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Max {q.wordLimit}w
+                </span>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -957,11 +958,22 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
             ? test.images.find((im) => im.id === q.imageId)
             : undefined;
           const taskImageUrl = q.imageId ? imageUrls[q.imageId] : undefined;
+          const minWords = q.minWords;
+          const maxWords = q.wordLimit;
           const targetWords = q.recommendedWords;
-          const reachedTarget =
-            typeof targetWords === 'number' &&
-            targetWords > 0 &&
-            wCount >= targetWords;
+          const hasRange =
+            typeof minWords === 'number' &&
+            minWords > 0 &&
+            typeof maxWords === 'number' &&
+            maxWords > 0;
+          const underMin =
+            wCount > 0 && typeof minWords === 'number' && wCount < minWords;
+          const overMax = typeof maxWords === 'number' && wCount > maxWords;
+          const inRange = hasRange
+            ? wCount >= minWords! && wCount <= maxWords!
+            : typeof targetWords === 'number' &&
+              targetWords > 0 &&
+              wCount >= targetWords;
 
           return (
             <div
@@ -978,7 +990,14 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                     <span className="font-mono font-bold">
                       Task {q.number}
                     </span>
-                    {targetWords ? (
+                    {hasRange ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums text-[#4A5759]/80">
+                          {minWords}–{maxWords}w
+                        </span>
+                      </>
+                    ) : targetWords ? (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums text-[#4A5759]/80">
@@ -1002,7 +1021,7 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                 </div>
 
                 <div className="text-[15px] leading-relaxed text-[#4A5759] whitespace-pre-wrap">
-                  {renderHighlightedSegment(
+                  {renderFormattedInline(
                     q.prompt,
                     currentSectionHighlights,
                     `w-${q.id}-prompt`
@@ -1056,19 +1075,41 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#DEDBD2]/70">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-bold ${
-                        reachedTarget
-                          ? 'bg-[#B0C4B1]/65 text-[#4A5759]'
-                          : 'bg-[#F7E1D7]/70 text-[#4A5759]'
+                        overMax || underMin
+                          ? 'bg-[#EDAFB8]/75 text-[#4A5759]'
+                          : inRange
+                            ? 'bg-[#B0C4B1]/65 text-[#4A5759]'
+                            : 'bg-[#F7E1D7]/70 text-[#4A5759]'
                       }`}
                     >
                       {wCount} {wCount === 1 ? 'word' : 'words'}
                     </span>
-                    {targetWords ? (
+                    {hasRange ? (
+                      <span className="text-xs font-mono tabular-nums text-[#4A5759]/75">
+                        / {minWords}–{maxWords} words
+                      </span>
+                    ) : targetWords ? (
                       <span className="text-xs font-mono tabular-nums text-[#4A5759]/75">
                         / {targetWords} target
+                      </span>
+                    ) : null}
+                    {underMin ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8]/65 text-xs font-semibold text-[#4A5759]">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Under min ({minWords}w)
+                      </span>
+                    ) : overMax ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8] text-xs font-semibold text-[#4A5759]">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Over max ({maxWords}w)
+                      </span>
+                    ) : inRange && hasRange ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#B0C4B1]/55 text-xs font-semibold text-[#4A5759]">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        In range
                       </span>
                     ) : null}
                   </div>
@@ -1362,7 +1403,7 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
               </h2>
               {currentSection.instructions ? (
                 <p className="text-xs text-[#4A5759]/80 mt-0.5 select-text">
-                  {renderHighlightedSegment(
+                  {renderFormattedInline(
                     currentSection.instructions,
                     currentSectionHighlights,
                     `sec-${currentSection.id}-inst`
@@ -1374,8 +1415,9 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
             {currentSection.layoutType === 'writing' ||
             currentSection.questions.some((q) => q.type === 'writing') ? (
               renderWritingSplitView(currentSection)
-            ) : currentSection.layoutType === 'reading' ||
-              currentSection.layoutType === 'cloze' ? (
+            ) : (currentSection.layoutType === 'reading' ||
+                currentSection.layoutType === 'cloze') &&
+              (currentSection.passageText || '').trim().length > 0 ? (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                 <div className="lg:col-span-6 bg-white border border-[#DEDBD2] rounded-xl p-6 lg:sticky lg:top-24 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto select-text">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-[#DEDBD2]">

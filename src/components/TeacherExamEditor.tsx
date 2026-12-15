@@ -1232,9 +1232,9 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                   {q.type === 'writing' ? (
                     <div className="space-y-3 bg-white border border-[#DEDBD2] rounded-lg p-3">
                       <div className="flex flex-wrap items-center gap-3">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                           <label className="text-xs font-semibold text-[#4A5759]">
-                            Target words
+                            Target
                           </label>
                           <input
                             type="number"
@@ -1249,7 +1249,49 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                                     : undefined,
                               })
                             }
-                            className="w-20 px-2 py-1 text-xs font-mono tabular-nums text-[#4A5759] bg-white border border-[#DEDBD2] rounded"
+                            className="w-16 px-2 py-1 text-xs font-mono tabular-nums text-[#4A5759] bg-white border border-[#DEDBD2] rounded"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <label className="text-xs font-semibold text-[#4A5759]">
+                            Min
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={10}
+                            value={q.minWords ?? 0}
+                            onChange={(e) =>
+                              updateQuestion(sec.id, q.id, {
+                                minWords:
+                                  Number(e.target.value) > 0
+                                    ? Number(e.target.value)
+                                    : undefined,
+                              })
+                            }
+                            className="w-16 px-2 py-1 text-xs font-mono tabular-nums text-[#4A5759] bg-white border border-[#DEDBD2] rounded"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <label className="text-xs font-semibold text-[#4A5759]">
+                            Max
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={10}
+                            value={q.wordLimit ?? 0}
+                            onChange={(e) =>
+                              updateQuestion(sec.id, q.id, {
+                                wordLimit:
+                                  Number(e.target.value) > 0
+                                    ? Number(e.target.value)
+                                    : undefined,
+                              })
+                            }
+                            className="w-16 px-2 py-1 text-xs font-mono tabular-nums text-[#4A5759] bg-white border border-[#DEDBD2] rounded"
                           />
                         </div>
 
