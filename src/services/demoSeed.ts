@@ -1,6 +1,7 @@
 import type { ExamTest, Submission } from '../types/exam';
 import {
   generateDemoIeltsAudioBlob,
+  getMediaBlobFromIndexedDb,
   saveMediaToIndexedDb,
 } from './mediaStore';
 
@@ -9,6 +10,8 @@ export const DEMO_MAP_IMAGE_PATH =
 
 export async function ensureDemoAudioSeeded(): Promise<void> {
   const key = 'demo-audio-ielts-part1';
+  const existing = await getMediaBlobFromIndexedDb(key);
+  if (existing) return;
   const blob = generateDemoIeltsAudioBlob(24);
   await saveMediaToIndexedDb(key, blob);
 }

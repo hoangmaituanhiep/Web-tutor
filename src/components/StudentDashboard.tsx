@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { Suspense, lazy, useMemo } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -11,7 +11,12 @@ import {
 } from 'lucide-react';
 import type { ExamTest, Submission, UserProfile } from '../types/exam';
 import { formatDuration, formatScoreValue } from '../utils/grading';
-import { StudentGradeChart } from './StudentGradeChart';
+
+const StudentGradeChart = lazy(() =>
+  import('./StudentGradeChart').then((m) => ({
+    default: m.StudentGradeChart,
+  }))
+);
 
 const BUILT_IN_DEMO_TEST_IDS = new Set([
   'demo-ielts-academic-01',
@@ -186,12 +191,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       </section>
 
       {/* Grade History Chart */}
-      <StudentGradeChart
-        tests={tests}
-        submissions={visibleSubmissions}
-        loading={loading}
-        onViewSubmission={onViewSubmission}
-      />
+      <Suspense fallback={null}>
+        <StudentGradeChart
+          tests={tests}
+          submissions={visibleSubmissions}
+          loading={loading}
+          onViewSubmission={onViewSubmission}
+        />
+      </Suspense>
 
       {/* Past Submissions */}
       <section className="space-y-4">

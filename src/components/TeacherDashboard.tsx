@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -19,6 +19,10 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../services/apiClient';
 import {
+  readCachedTestSubmissions,
+  writeCachedTestSubmissions,
+} from '../services/clientCache';
+import {
   listSubmissionsForTest,
   saveSubmission,
   subscribeTeacherRealtime,
@@ -35,7 +39,12 @@ import {
   formatScoreValue,
   recalculateSubmissionTotals,
 } from '../utils/grading';
-import { TeacherWritingGrader } from './TeacherWritingGrader';
+
+const TeacherWritingGrader = lazy(() =>
+  import('./TeacherWritingGrader').then((m) => ({
+    default: m.TeacherWritingGrader,
+  }))
+);
 
 function extractReadableError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
@@ -109,13 +118,28 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       return;
     }
     let active = true;
+    const cacheUid = user?.uid || 'teacher';
+    const cachedSubs = readCachedTestSubmissions(
+      cacheUid,
+      useDemoMode,
+      selectedTest.id
+    );
+    if (cachedSubs) {
+      setSubmissions(cachedSubs);
+      setLoadingSubs(false);
+    }
 
     const loadSubmissions = async () => {
-      setLoadingSubs(true);
+      if (!cachedSubs) {
+        setLoadingSubs(true);
+      }
       setSubsError(null);
       try {
         const list = await listSubmissionsForTest(selectedTest.id, useDemoMode);
-        if (active) setSubmissions(list);
+        if (active) {
+          setSubmissions(list);
+          writeCachedTestSubmissions(cacheUid, useDemoMode, selectedTest.id, list);
+        }
       } catch (err) {
         if (active) setSubsError(extractReadableError(err));
       } finally {
@@ -136,6 +160,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           if (active) {
             setSubmissions(liveSubs);
             setLoadingSubs(false);
+            writeCachedTestSubmissions(
+              cacheUid,
+              useDemoMode,
+              selectedTest.id,
+              liveSubs
+            );
           }
         },
       });
@@ -239,9 +269,18 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
       const saved = await saveSubmission(recalculated, useDemoMode);
       setInspectingSub(saved);
-      setSubmissions((prev) =>
-        prev.map((s) => (s.id === saved.id ? saved : s))
-      );
+      setSubmissions((prev) => {
+        const next = prev.map((s) => (s.id === saved.id ? saved : s));
+        if (selectedTest) {
+          writeCachedTestSubmissions(
+            user?.uid || 'teacher',
+            useDemoMode,
+            selectedTest.id,
+            next
+          );
+        }
+        return next;
+      });
     } catch (err) {
       setVerifyError(
         err instanceof Error ? err.message : 'AI Verify failed.'
@@ -276,9 +315,18 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       });
       const saved = await saveSubmission(recalculated, useDemoMode);
       setInspectingSub(saved);
-      setSubmissions((prev) =>
-        prev.map((s) => (s.id === saved.id ? saved : s))
-      );
+      setSubmissions((prev) => {
+        const next = prev.map((s) => (s.id === saved.id ? saved : s));
+        if (selectedTest) {
+          writeCachedTestSubmissions(
+            user?.uid || 'teacher',
+            useDemoMode,
+            selectedTest.id,
+            next
+          );
+        }
+        return next;
+      });
     } catch (err) {
       setVerifyError(extractReadableError(err));
     }
@@ -921,18 +969,31 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         </div>
       ) : null}
       {gradingWritingSub ? (
-        <TeacherWritingGrader
-          test={selectedTest}
-          submission={gradingWritingSub}
-          useDemoMode={useDemoMode}
-          onClose={() => setGradingWritingSub(null)}
-          onSaved={(updated) => {
-            setSubmissions((prev) =>
-              prev.map((s) => (s.id === updated.id ? updated : s))
-            );
-            setGradingWritingSub(null);
-          }}
-        />
+        <Suspense fallback={null}>
+          <TeacherWritingGrader
+            test={selectedTest}
+            submission={gradingWritingSub}
+            useDemoMode={useDemoMode}
+            onClose={() => setGradingWritingSub(null)}
+            onSaved={(updated) => {
+              setSubmissions((prev) => {
+                const next = prev.map((s) =>
+                  s.id === updated.id ? updated : s
+                );
+                if (selectedTest) {
+                  writeCachedTestSubmissions(
+                    user?.uid || 'teacher',
+                    useDemoMode,
+                    selectedTest.id,
+                    next
+                  );
+                }
+                return next;
+              });
+              setGradingWritingSub(null);
+            }}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

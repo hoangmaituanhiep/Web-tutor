@@ -1,21 +1,34 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
 import dashboardBg from './assets/images/background.jpg';
-import { AdminVerificationPanel } from './components/AdminVerificationPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { Navbar, type AppView } from './components/Navbar';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { StudentDashboard } from './components/StudentDashboard';
-import { StudentResultView } from './components/StudentResultView';
-import { StudentTestEngine } from './components/StudentTestEngine';
 import { TeacherDashboard } from './components/TeacherDashboard';
-import { TeacherExamEditor } from './components/TeacherExamEditor';
-import { TeacherUploadStudio } from './components/TeacherUploadStudio';
 import {
   isFirebaseConfigured,
   testFirestoreConnection,
 } from './firebaseConfig';
 import { restoreJwtSession } from './services/apiClient';
+import {
+  clearAllUserCaches,
+  readCachedDashboard,
+  readCachedSession,
+  removeTestFromCachedDashboard,
+  writeCachedNotifications,
+  writeCachedSession,
+  writeCachedStudentSubmissions,
+  writeCachedTests,
+  type CachedSession,
+} from './services/clientCache';
 import {
   createWritingSubmissionNotification,
   deleteExamTest,
@@ -35,6 +48,7 @@ import {
   subscribeStudentRealtime,
   subscribeTeacherRealtime,
 } from './services/dataStore';
+import { prewarmTestsMedia } from './services/mediaStore';
 import type {
   AppNotification,
   ExamTest,
@@ -42,6 +56,38 @@ import type {
   UserProfile,
 } from './types/exam';
 import { processIncomingDeviceNotifications } from './utils/deviceNotifications';
+
+const AdminVerificationPanel = lazy(() =>
+  import('./components/AdminVerificationPanel').then((m) => ({
+    default: m.AdminVerificationPanel,
+  }))
+);
+const StudentResultView = lazy(() =>
+  import('./components/StudentResultView').then((m) => ({
+    default: m.StudentResultView,
+  }))
+);
+const StudentTestEngine = lazy(() =>
+  import('./components/StudentTestEngine').then((m) => ({
+    default: m.StudentTestEngine,
+  }))
+);
+const TeacherExamEditor = lazy(() =>
+  import('./components/TeacherExamEditor').then((m) => ({
+    default: m.TeacherExamEditor,
+  }))
+);
+const TeacherUploadStudio = lazy(() =>
+  import('./components/TeacherUploadStudio').then((m) => ({
+    default: m.TeacherUploadStudio,
+  }))
+);
+
+const ViewFallback: React.FC = () => (
+  <div className="min-h-[50vh] bg-[#DEDBD2] flex items-center justify-center text-xs font-medium text-[#4A5759]">
+    Loading...
+  </div>
+);
 
 function extractReadableError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
@@ -93,20 +139,58 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+interface InitialBootSeed {
+  session: CachedSession | null;
+  tests: ExamTest[];
+  studentSubmissions: Submission[];
+  notifications: AppNotification[];
+}
+
+function getInitialBootSeed(): InitialBootSeed {
+  const session = readCachedSession();
+  if (!session) {
+    return {
+      session: null,
+      tests: [],
+      studentSubmissions: [],
+      notifications: [],
+    };
+  }
+  const dash = readCachedDashboard(session.user.uid, session.useDemoMode);
+  return {
+    session,
+    tests: dash?.tests ?? [],
+    studentSubmissions: dash?.studentSubmissions ?? [],
+    notifications: dash?.notifications ?? [],
+  };
+}
+
 function ExamFlowRoot() {
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [useDemoMode, setUseDemoMode] = useState<boolean>(!isFirebaseConfigured);
-  const [initializing, setInitializing] = useState(true);
+  const [bootSeed] = useState<InitialBootSeed>(getInitialBootSeed);
+
+  const [user, setUser] = useState<UserProfile | null>(
+    () => bootSeed.session?.user ?? null
+  );
+  const [useDemoMode, setUseDemoMode] = useState<boolean>(() =>
+    bootSeed.session ? bootSeed.session.useDemoMode : !isFirebaseConfigured
+  );
+  const [initializing, setInitializing] = useState<boolean>(
+    () => !bootSeed.session
+  );
   const [pendingAuthEmail, setPendingAuthEmail] = useState<string | null>(null);
 
   const [activeView, setActiveView] = useState<AppView>('dashboard');
-  const [tests, setTests] = useState<ExamTest[]>([]);
+  const [tests, setTests] = useState<ExamTest[]>(() => bootSeed.tests);
   const [studentSubmissions, setStudentSubmissions] = useState<Submission[]>(
-    []
+    () => bootSeed.studentSubmissions
   );
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>(
+    () => bootSeed.notifications
+  );
   const [loadingData, setLoadingData] = useState(false);
-  const [testsLoaded, setTestsLoaded] = useState(false);
+  const [testsLoaded, setTestsLoaded] = useState<boolean>(
+    () => bootSeed.tests.length > 0
+  );
   const [dataError, setDataError] = useState<string | null>(null);
 
   const [draftTest, setDraftTest] = useState<ExamTest | null>(null);
@@ -124,40 +208,58 @@ function ExamFlowRoot() {
   });
   const [pendingTestMeta, setPendingTestMeta] = useState<ExamTest | null>(null);
 
-  // Boot: seed demo assets, restore persistent JWT session, and subscribe Firebase Auth
+  // Boot: non-blocking demo seeding & connectivity check, instant cache hydration, and background auth verification
   useEffect(() => {
     let mounted = true;
     let cleanup: (() => void) | undefined;
 
+    if (!isFirebaseConfigured || bootSeed.session?.useDemoMode) {
+      void ensureDemoSeeded();
+    }
+    if (isFirebaseConfigured) {
+      void testFirestoreConnection();
+    }
+    if (pendingTestId) {
+      void getExamTestById(pendingTestId, !isFirebaseConfigured)
+        .then((found) => {
+          if (mounted && found) setPendingTestMeta(found);
+        })
+        .catch(() => {
+          // Non-blocking pre-auth test metadata lookup
+        });
+    }
+
+    const resetUnauthenticatedState = () => {
+      clearAllUserCaches();
+      setUser(null);
+      setTests([]);
+      setTestsLoaded(false);
+      setStudentSubmissions([]);
+      setNotifications([]);
+    };
+
     const boot = async () => {
       let authSubscribed = false;
       try {
-        await ensureDemoSeeded();
-        if (isFirebaseConfigured) {
-          await testFirestoreConnection();
-        }
-
-        if (pendingTestId) {
-          try {
-            const found = await getExamTestById(
-              pendingTestId,
-              !isFirebaseConfigured
-            );
-            if (mounted && found) {
-              setPendingTestMeta(found);
-            }
-          } catch {
-            // Non-blocking pre-auth test metadata lookup
-          }
-        }
-
-        // Restore persistent JWT session cookie immediately for Demo or offline mode;
-        // when Firebase is configured, wait for onAuthStateChanged if non-demo so auth.currentUser is ready.
         const session = await restoreJwtSession();
-        if (session.authenticated && session.user && mounted) {
+        if (!mounted) return;
+
+        if (session.authenticated && session.user) {
           if (!isFirebaseConfigured || session.user.isDemo) {
+            const demoFlag = Boolean(session.user.isDemo);
+            writeCachedSession(session.user, demoFlag);
             setUser(session.user);
-            setUseDemoMode(Boolean(session.user.isDemo));
+            setUseDemoMode(demoFlag);
+            if (demoFlag) {
+              void ensureDemoSeeded();
+            }
+            return;
+          }
+        } else if (bootSeed.session?.useDemoMode || !isFirebaseConfigured) {
+          if (bootSeed.session) {
+            resetUnauthenticatedState();
+          }
+          if (!isFirebaseConfigured) {
             return;
           }
         }
@@ -170,15 +272,18 @@ function ExamFlowRoot() {
           (fbProfile) => {
             if (!mounted) return;
             if (fbProfile) {
+              writeCachedSession(fbProfile, false);
               setUser(fbProfile);
               setUseDemoMode(false);
               setPendingAuthEmail(null);
+            } else {
+              resetUnauthenticatedState();
             }
             setInitializing(false);
           },
           (pendingEmail) => {
             if (!mounted) return;
-            setUser(null);
+            resetUnauthenticatedState();
             setPendingAuthEmail(pendingEmail);
             setInitializing(false);
           }
@@ -202,25 +307,47 @@ function ExamFlowRoot() {
       mounted = false;
       if (cleanup) cleanup();
     };
-  }, [pendingTestId]);
+  }, [bootSeed.session, pendingTestId]);
 
   const refreshData = useCallback(
-    async (currentUser: UserProfile, demo: boolean) => {
-      setLoadingData(true);
+    async (
+      currentUser: UserProfile,
+      demo: boolean,
+      options?: { silent?: boolean }
+    ) => {
+      if (!options?.silent) {
+        setLoadingData(true);
+      }
       setDataError(null);
       try {
-        const loadedTests = await listExamTests(currentUser, demo);
-        setTests(loadedTests);
-        setTestsLoaded(true);
-        if (currentUser.role === 'student') {
-          const subs = await listSubmissionsForStudent(currentUser.uid, demo);
-          setStudentSubmissions(subs);
+        const [testsRes, subsRes, notifsRes] = await Promise.allSettled([
+          listExamTests(currentUser, demo),
+          currentUser.role === 'student'
+            ? listSubmissionsForStudent(currentUser.uid, demo)
+            : Promise.resolve<Submission[]>([]),
+          listNotifications(currentUser, demo),
+        ]);
+
+        if (testsRes.status === 'fulfilled') {
+          setTests(testsRes.value);
+          setTestsLoaded(true);
+          writeCachedTests(currentUser.uid, demo, testsRes.value);
+          void prewarmTestsMedia(testsRes.value);
+        } else {
+          throw testsRes.reason;
         }
-        try {
-          const loadedNotifs = await listNotifications(currentUser, demo);
-          setNotifications(loadedNotifs);
-        } catch {
-          // Non-blocking notification refresh
+
+        if (
+          currentUser.role === 'student' &&
+          subsRes.status === 'fulfilled'
+        ) {
+          setStudentSubmissions(subsRes.value);
+          writeCachedStudentSubmissions(currentUser.uid, demo, subsRes.value);
+        }
+
+        if (notifsRes.status === 'fulfilled') {
+          setNotifications(notifsRes.value);
+          writeCachedNotifications(currentUser.uid, demo, notifsRes.value);
         }
       } catch (err) {
         setDataError(extractReadableError(err));
@@ -235,31 +362,62 @@ function ExamFlowRoot() {
     if (!user) return;
     let active = true;
 
+    const cachedDash = readCachedDashboard(user.uid, useDemoMode);
+    if (cachedDash) {
+      if (cachedDash.tests) {
+        setTests(cachedDash.tests);
+        setTestsLoaded(true);
+        void prewarmTestsMedia(cachedDash.tests);
+      }
+      if (user.role === 'student' && cachedDash.studentSubmissions) {
+        setStudentSubmissions(cachedDash.studentSubmissions);
+      }
+      if (cachedDash.notifications) {
+        setNotifications(cachedDash.notifications);
+      }
+    }
+
     const loadDashboardData = async () => {
-      setLoadingData(true);
+      const hasCachedTests = Boolean(cachedDash?.tests);
+      setLoadingData(!hasCachedTests);
       setDataError(null);
       try {
-        const loadedTests = await listExamTests(user, useDemoMode);
-        if (!active) return;
-        setTests(loadedTests);
-        setTestsLoaded(true);
+        const [testsRes, subsRes, notifsRes, targetTestRes] =
+          await Promise.allSettled([
+            listExamTests(user, useDemoMode),
+            user.role === 'student'
+              ? listSubmissionsForStudent(user.uid, useDemoMode)
+              : Promise.resolve<Submission[]>([]),
+            listNotifications(user, useDemoMode),
+            pendingTestId
+              ? getExamTestById(pendingTestId, useDemoMode)
+              : Promise.resolve<ExamTest | null>(null),
+          ]);
 
-        if (user.role === 'student') {
-          const subs = await listSubmissionsForStudent(user.uid, useDemoMode);
-          if (!active) return;
-          setStudentSubmissions(subs);
+        if (!active) return;
+
+        if (testsRes.status === 'fulfilled') {
+          setTests(testsRes.value);
+          setTestsLoaded(true);
+          writeCachedTests(user.uid, useDemoMode, testsRes.value);
+          void prewarmTestsMedia(testsRes.value);
+        } else {
+          throw testsRes.reason;
         }
 
-        try {
-          const loadedNotifs = await listNotifications(user, useDemoMode);
-          if (active) setNotifications(loadedNotifs);
-        } catch {
-          // Non-blocking notification fetch
+        if (user.role === 'student' && subsRes.status === 'fulfilled') {
+          setStudentSubmissions(subsRes.value);
+          writeCachedStudentSubmissions(user.uid, useDemoMode, subsRes.value);
+        }
+
+        if (notifsRes.status === 'fulfilled') {
+          setNotifications(notifsRes.value);
+          writeCachedNotifications(user.uid, useDemoMode, notifsRes.value);
         }
 
         if (pendingTestId) {
-          const target = await getExamTestById(pendingTestId, useDemoMode);
-          if (!active) return;
+          const target =
+            targetTestRes.status === 'fulfilled' ? targetTestRes.value : null;
           if (target && (target.published || user.role === 'teacher')) {
             setActiveTest(target);
             setActiveView('take_test');
@@ -294,7 +452,7 @@ function ExamFlowRoot() {
     return () => {
       active = false;
     };
-  }, [user, useDemoMode]);
+  }, [user, useDemoMode, pendingTestId]);
 
   // Real-time synchronization on the student side (tests, submissions, notifications)
   useEffect(() => {
@@ -307,9 +465,12 @@ function ExamFlowRoot() {
         setTests(liveTests);
         setTestsLoaded(true);
         setLoadingData(false);
+        writeCachedTests(user.uid, useDemoMode, liveTests);
+        void prewarmTestsMedia(liveTests);
       },
       onSubmissions: (liveSubmissions) => {
         setStudentSubmissions(liveSubmissions);
+        writeCachedStudentSubmissions(user.uid, useDemoMode, liveSubmissions);
         setActiveSubmission((prev) => {
           if (!prev) return prev;
           return liveSubmissions.find((s) => s.id === prev.id) || prev;
@@ -317,6 +478,7 @@ function ExamFlowRoot() {
       },
       onNotifications: (liveNotifs) => {
         setNotifications(liveNotifs);
+        writeCachedNotifications(user.uid, useDemoMode, liveNotifs);
       },
       onError: (err) => {
         setDataError(extractReadableError(err));
@@ -335,6 +497,7 @@ function ExamFlowRoot() {
       useDemoMode,
       onNotifications: (liveNotifs) => {
         setNotifications(liveNotifs);
+        writeCachedNotifications(user.uid, useDemoMode, liveNotifs);
       },
       onError: (err) => {
         setDataError(extractReadableError(err));
@@ -395,6 +558,10 @@ function ExamFlowRoot() {
   const handleAuthenticated = (profile: UserProfile, demo: boolean) => {
     setDataError(null);
     setPendingAuthEmail(null);
+    writeCachedSession(profile, demo);
+    if (demo) {
+      void ensureDemoSeeded();
+    }
     setUseDemoMode(demo);
     setUser(profile);
     setActiveView('dashboard');
@@ -419,9 +586,13 @@ function ExamFlowRoot() {
   };
 
   const handleMarkNotificationRead = async (id: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
-    );
+    setNotifications((prev) => {
+      const next = prev.map((n) => (n.id === id ? { ...n, read: true } : n));
+      if (user) {
+        writeCachedNotifications(user.uid, useDemoMode, next);
+      }
+      return next;
+    });
     try {
       await markNotificationAsRead(id, useDemoMode);
     } catch {
@@ -449,6 +620,7 @@ function ExamFlowRoot() {
       if (user) {
         const refreshed = await listNotifications(user, useDemoMode);
         setNotifications(refreshed);
+        writeCachedNotifications(user.uid, useDemoMode, refreshed);
       }
     } catch (err) {
       setDataError(extractReadableError(err));
@@ -462,7 +634,7 @@ function ExamFlowRoot() {
     };
     const saved = await saveExamTest(withEmail, useDemoMode);
     if (user) {
-      await refreshData(user, useDemoMode);
+      await refreshData(user, useDemoMode, { silent: true });
     }
     return saved;
   };
@@ -476,7 +648,8 @@ function ExamFlowRoot() {
       setActiveTest(null);
     }
     if (user) {
-      await refreshData(user, useDemoMode);
+      removeTestFromCachedDashboard(user.uid, useDemoMode, testToDelete.id);
+      await refreshData(user, useDemoMode, { silent: true });
     }
   };
 
@@ -504,7 +677,7 @@ function ExamFlowRoot() {
     setActiveSubmission(saved);
     setActiveView('student_result');
     if (user) {
-      await refreshData(user, useDemoMode);
+      await refreshData(user, useDemoMode, { silent: true });
     }
   };
 
@@ -557,15 +730,17 @@ function ExamFlowRoot() {
 
   if (activeView === 'take_test' && activeTest) {
     return (
-      <StudentTestEngine
-        test={activeTest}
-        user={user}
-        onExit={() => {
-          setActiveTest(null);
-          setActiveView('dashboard');
-        }}
-        onSubmitted={handleSubmitted}
-      />
+      <Suspense fallback={<ViewFallback />}>
+        <StudentTestEngine
+          test={activeTest}
+          user={user}
+          onExit={() => {
+            setActiveTest(null);
+            setActiveView('dashboard');
+          }}
+          onSubmitted={handleSubmitted}
+        />
+      </Suspense>
     );
   }
 
@@ -642,41 +817,52 @@ function ExamFlowRoot() {
 
         <div className="relative">
           {activeView === 'admin_verify' && isAdminUser(user) ? (
-            <AdminVerificationPanel
-              useDemoMode={useDemoMode}
-              onUpdated={() => {
-                void listNotifications(user, useDemoMode)
-                  .then(setNotifications)
-                  .catch(() => {});
-              }}
-            />
+            <Suspense fallback={<ViewFallback />}>
+              <AdminVerificationPanel
+                useDemoMode={useDemoMode}
+                onUpdated={() => {
+                  void listNotifications(user, useDemoMode)
+                    .then((fresh) => {
+                      setNotifications(fresh);
+                      writeCachedNotifications(user.uid, useDemoMode, fresh);
+                    })
+                    .catch(() => {});
+                }}
+              />
+            </Suspense>
           ) : activeView === 'upload' && user.role === 'teacher' ? (
-            <TeacherUploadStudio
-              user={user}
-              useDemoMode={useDemoMode}
-              onDraftReady={(draft) => {
-                setDraftTest(draft);
-                setActiveView('editor');
-              }}
-              onCancel={() => setActiveView('dashboard')}
-            />
+            <Suspense fallback={<ViewFallback />}>
+              <TeacherUploadStudio
+                user={user}
+                useDemoMode={useDemoMode}
+                onDraftReady={(draft) => {
+                  setDraftTest(draft);
+                  setActiveView('editor');
+                }}
+                onCancel={() => setActiveView('dashboard')}
+              />
+            </Suspense>
           ) : activeView === 'editor' &&
             user.role === 'teacher' &&
             draftTest ? (
-            <TeacherExamEditor
-              initialDraft={draftTest}
-              useDemoMode={useDemoMode}
-              onSaveTest={handleSaveTest}
-              onBackToDashboard={() => setActiveView('dashboard')}
-            />
+            <Suspense fallback={<ViewFallback />}>
+              <TeacherExamEditor
+                initialDraft={draftTest}
+                useDemoMode={useDemoMode}
+                onSaveTest={handleSaveTest}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            </Suspense>
           ) : activeView === 'student_result' && activeSubmission ? (
-            <StudentResultView
-              submission={activeSubmission}
-              test={
-                tests.find((t) => t.id === activeSubmission.testId) || activeTest
-              }
-              onBack={() => setActiveView('dashboard')}
-            />
+            <Suspense fallback={<ViewFallback />}>
+              <StudentResultView
+                submission={activeSubmission}
+                test={
+                  tests.find((t) => t.id === activeSubmission.testId) || activeTest
+                }
+                onBack={() => setActiveView('dashboard')}
+              />
+            </Suspense>
           ) : user.role === 'teacher' ? (
             <TeacherDashboard
               user={user}

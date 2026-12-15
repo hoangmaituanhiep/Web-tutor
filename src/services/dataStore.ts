@@ -48,12 +48,16 @@ import {
   issueDemoJwtSession,
   issueFirebaseJwtSession,
 } from './apiClient';
+import { clearAllUserCaches } from './clientCache';
 import {
   createDemoSubmissions,
   createDemoTests,
   ensureDemoAudioSeeded,
 } from './demoSeed';
-import { deleteMediaAssetsByIds } from './mediaStore';
+import {
+  clearUserMediaCache,
+  deleteMediaAssetsByIds,
+} from './mediaStore';
 
 const LS_USERS_KEY = 'examflow_demo_users_v1';
 const LS_TEACHER_ACCOUNTS_KEY = 'webtutor_demo_teacher_accounts_v1';
@@ -163,7 +167,7 @@ export async function ensureDemoSeeded(): Promise<void> {
       },
     ]);
   }
-  await ensureDemoAudioSeeded();
+  void ensureDemoAudioSeeded();
 }
 
 async function notifyTeacherRequestOnServer(params: {
@@ -697,10 +701,12 @@ export async function signInWithFirebaseGoogle(
 }
 
 export async function signOutUser(isDemo: boolean): Promise<void> {
-  await clearJwtSession();
-  if (!isDemo && isFirebaseConfigured && auth) {
-    await signOut(auth);
-  }
+  clearAllUserCaches();
+  await Promise.allSettled([
+    clearUserMediaCache(),
+    clearJwtSession(),
+    !isDemo && isFirebaseConfigured && auth ? signOut(auth) : Promise.resolve(),
+  ]);
 }
 
 export function subscribeFirebaseAuth(

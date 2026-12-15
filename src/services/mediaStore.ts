@@ -1,6 +1,6 @@
 import { deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../firebaseConfig';
-import type { DiagramImage, MediaAssetDoc } from '../types/exam';
+import type { DiagramImage, ExamTest, MediaAssetDoc } from '../types/exam';
 
 const DB_NAME = 'examflow_media_db';
 const STORE_NAME = 'media_blobs';
@@ -9,9 +9,12 @@ const DB_VERSION = 1;
 const MAX_RAW_IMAGE_BYTES = 700 * 1024; // 700 KB raw ceiling
 const MAX_DATA_URL_LENGTH = 960_000; // safely below Firestore's 1 MiB doc cap
 const COMPACT_FALLBACK_DATA_URL_LENGTH = 240_000;
+const MAX_REMOTE_CACHE_BYTES = 25 * 1024 * 1024; // 25 MB safety cap per cached audio/image
 
 const objectUrlCache = new Map<string, string>();
 const inFlightFetches = new Map<string, Promise<string | null>>();
+const failedRemoteUrls = new Set<string>();
+let activePrewarmController: AbortController | null = null;
 
 function openMediaDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -126,12 +129,66 @@ function isPermissionDeniedError(err: unknown): boolean {
   );
 }
 
+function remoteUrlCacheKey(url: string): string {
+  return `url:${url}`;
+}
+
+export async function warmRemoteUrlInIndexedDb(
+  url: string
+): Promise<string | null> {
+  if (
+    !url ||
+    url.startsWith('blob:') ||
+    url.startsWith('data:') ||
+    failedRemoteUrls.has(url)
+  ) {
+    return null;
+  }
+
+  const cacheKey = remoteUrlCacheKey(url);
+  const existingObj = objectUrlCache.get(cacheKey);
+  if (existingObj) return existingObj;
+
+  const existingBlob = await getMediaBlobFromIndexedDb(cacheKey);
+  if (existingBlob) {
+    const created = URL.createObjectURL(existingBlob);
+    objectUrlCache.set(cacheKey, created);
+    return created;
+  }
+
+  const existingFetch = inFlightFetches.get(cacheKey);
+  if (existingFetch) return existingFetch;
+
+  const promise = (async (): Promise<string | null> => {
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        failedRemoteUrls.add(url);
+        return null;
+      }
+      const blob = await resp.blob();
+      if (!blob || blob.size === 0 || blob.size > MAX_REMOTE_CACHE_BYTES) {
+        return null;
+      }
+      return await saveMediaToIndexedDb(cacheKey, blob);
+    } catch {
+      failedRemoteUrls.add(url);
+      return null;
+    } finally {
+      inFlightFetches.delete(cacheKey);
+    }
+  })();
+
+  inFlightFetches.set(cacheKey, promise);
+  return promise;
+}
+
 export async function resolveMediaUrl(
   url?: string,
   indexedDbKey?: string,
   mediaAssetId?: string
 ): Promise<string | null> {
-  if (url && !url.startsWith('blob:')) {
+  if (url && url.startsWith('data:')) {
     return url;
   }
 
@@ -157,6 +214,23 @@ export async function resolveMediaUrl(
       objectUrlCache.set(indexedDbKey, created);
       return created;
     }
+  }
+
+  if (url && !url.startsWith('blob:')) {
+    const cacheKey = remoteUrlCacheKey(url);
+    const cachedRemote = objectUrlCache.get(cacheKey);
+    if (cachedRemote) return cachedRemote;
+
+    const cachedBlob = await getMediaBlobFromIndexedDb(cacheKey);
+    if (cachedBlob) {
+      const created = URL.createObjectURL(cachedBlob);
+      objectUrlCache.set(cacheKey, created);
+      return created;
+    }
+
+    // Stream/render remote URL immediately, while caching it in IndexedDB for next load
+    void warmRemoteUrlInIndexedDb(url);
+    return url;
   }
 
   if (mediaAssetId && isFirebaseConfigured && db) {
@@ -187,6 +261,114 @@ export async function resolveMediaUrl(
   }
 
   return url || null;
+}
+
+export function cancelMediaPrewarm(): void {
+  if (activePrewarmController) {
+    activePrewarmController.abort();
+    activePrewarmController = null;
+  }
+}
+
+export async function prewarmTestsMedia(tests: ExamTest[]): Promise<void> {
+  if (typeof window === 'undefined' || tests.length === 0) return;
+
+  cancelMediaPrewarm();
+  const controller = new AbortController();
+  activePrewarmController = controller;
+
+  const queue: Array<{
+    url?: string;
+    indexedDbKey?: string;
+    mediaAssetId?: string;
+  }> = [];
+  const seen = new Set<string>();
+
+  for (const test of tests.slice(0, 8)) {
+    for (const img of test.images || []) {
+      const sig = img.mediaAssetId || img.indexedDbKey || img.url;
+      if (sig && !seen.has(sig) && !sig.startsWith('data:') && !sig.startsWith('blob:')) {
+        seen.add(sig);
+        queue.push({
+          url: img.url,
+          indexedDbKey: img.indexedDbKey,
+          mediaAssetId: img.mediaAssetId,
+        });
+      }
+      if (queue.length >= 24) break;
+    }
+    for (const track of test.audioTracks || []) {
+      const sig = track.indexedDbKey || track.url;
+      if (sig && !seen.has(sig) && !sig.startsWith('data:') && !sig.startsWith('blob:')) {
+        seen.add(sig);
+        queue.push({
+          url: track.url,
+          indexedDbKey: track.indexedDbKey,
+        });
+      }
+      if (queue.length >= 24) break;
+    }
+    if (queue.length >= 24) break;
+  }
+
+  if (queue.length === 0) return;
+
+  await new Promise<void>((resolve) => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      win.requestIdleCallback(() => resolve(), { timeout: 1200 });
+    } else {
+      window.setTimeout(resolve, 250);
+    }
+  });
+
+  if (controller.signal.aborted) return;
+
+  const CONCURRENCY = 2;
+  let index = 0;
+
+  const worker = async () => {
+    while (!controller.signal.aborted && index < queue.length) {
+      const item = queue[index++];
+      if (!item) break;
+      try {
+        if (item.mediaAssetId || item.indexedDbKey) {
+          await resolveMediaUrl(item.url, item.indexedDbKey, item.mediaAssetId);
+        } else if (item.url) {
+          await warmRemoteUrlInIndexedDb(item.url);
+        }
+      } catch {
+        // Ignore non-critical prewarm errors
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => worker())
+  );
+}
+
+export async function clearUserMediaCache(): Promise<void> {
+  cancelMediaPrewarm();
+  for (const objUrl of objectUrlCache.values()) {
+    URL.revokeObjectURL(objUrl);
+  }
+  objectUrlCache.clear();
+  inFlightFetches.clear();
+  failedRemoteUrls.clear();
+  try {
+    const idb = await openMediaDb();
+    await new Promise<void>((resolve) => {
+      const tx = idb.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore cache clear failure
+  }
 }
 
 interface CompressedImageResult {
