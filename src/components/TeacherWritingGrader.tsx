@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Award,
   Check,
   Edit3,
   Highlighter,
@@ -8,9 +9,11 @@ import {
   MessageSquare,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
+import { apiFetch } from '../services/apiClient';
 import {
   createWritingGradedNotification,
   saveSubmission,
@@ -81,6 +84,58 @@ function annotationBgClass(ann: WritingAnnotation): string {
   return 'bg-[#EDAFB8]/50';
 }
 
+function isIeltsWritingTask(
+  result: QuestionResult,
+  test?: ExamTest,
+  submission?: Submission
+): boolean {
+  if (result.rubricMode === 'ielts') return true;
+  if (result.rubricMode === 'custom') return false;
+  if (
+    (test?.ieltsHalfBandRounding && test?.maxScale === 9) ||
+    (submission?.ieltsHalfBandRounding && submission?.maxScale === 9)
+  ) {
+    return true;
+  }
+  const haystack = `${test?.category || ''} ${test?.title || ''} ${
+    submission?.testTitle || ''
+  } ${result.prompt || ''}`;
+  return /\bielts\b/i.test(haystack);
+}
+
+async function resolveImagePayloadFromUrl(
+  url?: string
+): Promise<{ imageBase64: string; imageMimeType: string } | null> {
+  if (!url) return null;
+  const dataMatch = /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/.exec(url);
+  if (dataMatch) {
+    return {
+      imageMimeType: dataMatch[1],
+      imageBase64: dataMatch[2],
+    };
+  }
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    if (!blob.type.startsWith('image/')) return null;
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image'));
+      reader.readAsDataURL(blob);
+    });
+    const parsed = /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/.exec(dataUrl);
+    if (!parsed) return null;
+    return {
+      imageMimeType: parsed[1],
+      imageBase64: parsed[2],
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const TeacherWritingGrader: React.FC<TeacherWritingGraderProps> = ({
   test,
   submission,
@@ -149,6 +204,9 @@ export const TeacherWritingGrader: React.FC<TeacherWritingGraderProps> = ({
     Record<string, string>
   >({});
   const [saving, setSaving] = useState(false);
+  const [aiGrading, setAiGrading] = useState(false);
+  const [aiFocusOpen, setAiFocusOpen] = useState(false);
+  const [aiExtraFocus, setAiExtraFocus] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const essayContainerRef = useRef<HTMLDivElement | null>(null);
@@ -405,6 +463,136 @@ export const TeacherWritingGrader: React.FC<TeacherWritingGraderProps> = ({
           ? computePointsFromRubric(nextScores, currentResult.maxPoints)
           : currentResult.earnedPoints,
     });
+  };
+
+  const gradeSingleWritingIndex = async (
+    targetIdx: number
+  ): Promise<void> => {
+    const item = draftResults[targetIdx];
+    if (!item) return;
+
+    const parentQ = questionMap.get(item.parentQuestionId || item.questionId);
+    const useIelts = isIeltsWritingTask(item, test, submission);
+    const defaultCritMax = item.maxPoints || submission.maxScale || 9;
+    const baseIelts = createDefaultWritingRubric('ielts', defaultCritMax);
+
+    const critMaxMap: Record<string, number> = {};
+    for (const crit of baseIelts.criteria) {
+      const existing = (item.rubricScores || []).find((s) => s.id === crit.id);
+      critMaxMap[crit.id] = existing?.maxPoints || crit.maxPoints;
+    }
+
+    const imagePayload = parentQ?.imageId
+      ? await resolveImagePayloadFromUrl(promptImageUrls[parentQ.imageId])
+      : null;
+
+    const resp = await apiFetch('/api/ai/grade-writing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: item.prompt,
+        studentAnswer: item.studentAnswer || '',
+        mode: useIelts ? 'ielts' : 'direct',
+        maxPoints: item.maxPoints || submission.maxScale || (useIelts ? 9 : 10),
+        criterionMaxPoints: useIelts ? critMaxMap : undefined,
+        ieltsHalfBandRounding:
+          useIelts || Boolean(submission.ieltsHalfBandRounding),
+        minWords: parentQ?.minWords,
+        recommendedWords: parentQ?.recommendedWords ?? parentQ?.wordLimit,
+        extraInstructions: aiExtraFocus.trim() || undefined,
+        imageBase64: imagePayload?.imageBase64,
+        imageMimeType: imagePayload?.imageMimeType,
+      }),
+    });
+
+    const data = (await resp.json()) as {
+      error?: string;
+      mode?: 'ielts' | 'direct';
+      criteriaScores?: Record<string, number>;
+      score?: number;
+    };
+
+    if (!resp.ok) {
+      throw new Error(data.error || 'AI grading failed.');
+    }
+
+    if (useIelts && data.criteriaScores) {
+      const nextScores: WritingCriterionScore[] = baseIelts.criteria.map(
+        (crit) => {
+          const existing = (item.rubricScores || []).find(
+            (s) => s.id === crit.id
+          );
+          const maxCrit = existing?.maxPoints || crit.maxPoints;
+          const rawScore = Number(data.criteriaScores?.[crit.id] ?? 0);
+          const bounded = Math.max(0, Math.min(maxCrit, rawScore));
+          return {
+            id: crit.id,
+            label: existing?.label || crit.label,
+            score: bounded,
+            maxPoints: maxCrit,
+          };
+        }
+      );
+      const earned = computePointsFromRubric(nextScores, item.maxPoints);
+      setDraftResults((prev) =>
+        prev.map((row, idx) =>
+          idx === targetIdx
+            ? {
+                ...row,
+                rubricMode: 'ielts',
+                rubricScores: nextScores,
+                earnedPoints: earned,
+              }
+            : row
+        )
+      );
+      return;
+    }
+
+    const rawDirect = Number(data.score ?? 0);
+    const boundedDirect = Math.max(
+      0,
+      Math.min(item.maxPoints || submission.maxScale || 10, rawDirect)
+    );
+    setDraftResults((prev) =>
+      prev.map((row, idx) =>
+        idx === targetIdx
+          ? {
+              ...row,
+              rubricMode: 'single',
+              earnedPoints: boundedDirect,
+            }
+          : row
+      )
+    );
+  };
+
+  const handleAiGradeCurrent = async () => {
+    if (aiGrading || saving) return;
+    setError(null);
+    setAiGrading(true);
+    try {
+      await gradeSingleWritingIndex(currentResultIdx);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI grading failed.');
+    } finally {
+      setAiGrading(false);
+    }
+  };
+
+  const handleAiGradeAll = async () => {
+    if (aiGrading || saving) return;
+    setError(null);
+    setAiGrading(true);
+    try {
+      for (const idx of writingIndices) {
+        await gradeSingleWritingIndex(idx);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI grading failed.');
+    } finally {
+      setAiGrading(false);
+    }
   };
 
   const previewSubmission = recalculateSubmissionTotals({
@@ -843,6 +1031,56 @@ export const TeacherWritingGrader: React.FC<TeacherWritingGraderProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+
+                {/* AI Points-Only Grading Controls */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={aiGrading || saving}
+                        onClick={() => void handleAiGradeCurrent()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                      >
+                        {aiGrading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Award className="w-3.5 h-3.5" />
+                        )}
+                        {aiGrading ? 'Grading...' : 'AI Grade'}
+                      </button>
+                      {writingIndices.length > 1 ? (
+                        <button
+                          type="button"
+                          disabled={aiGrading || saving}
+                          onClick={() => void handleAiGradeAll()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#F7E1D7] hover:bg-[#F7E1D7]/80 border border-[#DEDBD2] disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                        >
+                          AI All ({writingIndices.length})
+                        </button>
+                      ) : null}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setAiFocusOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4A5759]/80 hover:text-[#4A5759] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      {aiFocusOpen ? 'Hide Focus' : 'Prompt Focus'}
+                    </button>
+                  </div>
+
+                  {aiFocusOpen ? (
+                    <input
+                      type="text"
+                      value={aiExtraFocus}
+                      onChange={(e) => setAiExtraFocus(e.target.value)}
+                      placeholder="Optional extra rule for AI scorer (points only)..."
+                      className="w-full px-3 py-1.5 text-xs text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/50 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1]"
+                    />
+                  ) : null}
                 </div>
 
                 {/* Single Score or Auto-Calculated Final Score */}

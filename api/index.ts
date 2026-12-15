@@ -586,6 +586,29 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/webm',
 ]);
 
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+
+function clampGradeScore(
+  rawValue: unknown,
+  maxPoints: number,
+  halfStep: boolean
+): number {
+  const numeric = typeof rawValue === 'number' ? rawValue : Number(rawValue);
+  if (!Number.isFinite(numeric)) return 0;
+  const safeMax = Number.isFinite(maxPoints) && maxPoints > 0 ? maxPoints : 9;
+  const clamped = Math.max(0, Math.min(safeMax, numeric));
+  if (halfStep) {
+    return Math.round(clamped * 2) / 2;
+  }
+  return Math.round(clamped * 100) / 100;
+}
+
 export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
@@ -1623,6 +1646,228 @@ Determine whether the student's sentence is grammatically valid, respects any re
             error instanceof Error
               ? error.message
               : 'Semantic verification failed.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/ai/grade-writing',
+    requireCsrfForMutation,
+    requireVerifiedTeacherOrAdmin,
+    async (req: Request, res: Response) => {
+      try {
+        const {
+          prompt,
+          studentAnswer,
+          mode,
+          maxPoints,
+          criterionMaxPoints,
+          ieltsHalfBandRounding,
+          minWords,
+          recommendedWords,
+          extraInstructions,
+          imageBase64,
+          imageMimeType,
+        } = req.body as {
+          prompt?: unknown;
+          studentAnswer?: unknown;
+          mode?: unknown;
+          maxPoints?: unknown;
+          criterionMaxPoints?: unknown;
+          ieltsHalfBandRounding?: unknown;
+          minWords?: unknown;
+          recommendedWords?: unknown;
+          extraInstructions?: unknown;
+          imageBase64?: unknown;
+          imageMimeType?: unknown;
+        };
+
+        if (typeof studentAnswer !== 'string') {
+          res.status(400).json({ error: 'studentAnswer is required.' });
+          return;
+        }
+
+        const gradingMode = mode === 'ielts' ? 'ielts' : 'direct';
+        const safeMaxPoints =
+          typeof maxPoints === 'number' &&
+          Number.isFinite(maxPoints) &&
+          maxPoints > 0
+            ? maxPoints
+            : gradingMode === 'ielts'
+              ? 9
+              : 10;
+        const useHalfBand =
+          gradingMode === 'ielts'
+            ? Boolean(ieltsHalfBandRounding ?? true)
+            : Boolean(ieltsHalfBandRounding);
+
+        const rawCritMax =
+          criterionMaxPoints && typeof criterionMaxPoints === 'object'
+            ? (criterionMaxPoints as Record<string, unknown>)
+            : {};
+        const maxTa =
+          typeof rawCritMax.ta_tr === 'number' && rawCritMax.ta_tr > 0
+            ? rawCritMax.ta_tr
+            : safeMaxPoints;
+        const maxCc =
+          typeof rawCritMax.cc === 'number' && rawCritMax.cc > 0
+            ? rawCritMax.cc
+            : safeMaxPoints;
+        const maxLr =
+          typeof rawCritMax.lr === 'number' && rawCritMax.lr > 0
+            ? rawCritMax.lr
+            : safeMaxPoints;
+        const maxGra =
+          typeof rawCritMax.gra === 'number' && rawCritMax.gra > 0
+            ? rawCritMax.gra
+            : safeMaxPoints;
+
+        if (!studentAnswer.trim()) {
+          if (gradingMode === 'ielts') {
+            res.json({
+              mode: 'ielts',
+              criteriaScores: { ta_tr: 0, cc: 0, lr: 0, gra: 0 },
+              score: 0,
+            });
+          } else {
+            res.json({ mode: 'direct', score: 0 });
+          }
+          return;
+        }
+
+        const promptText =
+          typeof prompt === 'string' && prompt.trim()
+            ? prompt.trim()
+            : 'Writing task';
+        const wordCount = studentAnswer.trim().split(/\s+/).length;
+        const wordTargetLine =
+          typeof minWords === 'number' &&
+          typeof recommendedWords === 'number' &&
+          recommendedWords > minWords
+            ? `Word range: ${minWords}-${recommendedWords} words (student wrote ${wordCount} words).`
+            : typeof minWords === 'number' && minWords > 0
+              ? `Minimum words: ${minWords} (student wrote ${wordCount} words).`
+              : typeof recommendedWords === 'number' && recommendedWords > 0
+                ? `Target words: ${recommendedWords} (student wrote ${wordCount} words).`
+                : `Student word count: ${wordCount} words.`;
+
+        const extraNote =
+          typeof extraInstructions === 'string' && extraInstructions.trim()
+            ? `\nTeacher extra grading focus: ${extraInstructions.trim().slice(0, 600)}`
+            : '';
+
+        const ai = getAiClient();
+
+        const parts: Array<
+          | { text: string }
+          | { inlineData: { mimeType: string; data: string } }
+        > = [];
+
+        if (
+          typeof imageBase64 === 'string' &&
+          imageBase64.trim() &&
+          typeof imageMimeType === 'string'
+        ) {
+          const cleanMime = imageMimeType.toLowerCase().split(';')[0].trim();
+          if (ALLOWED_IMAGE_MIMES.has(cleanMime)) {
+            parts.push({
+              inlineData: {
+                mimeType: cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime,
+                data: imageBase64.trim(),
+              },
+            });
+          }
+        }
+
+        if (gradingMode === 'ielts') {
+          parts.push({
+            text: `TASK PROMPT:\n${promptText}\n\n${wordTargetLine}${extraNote}\n\nCRITERIA MAX POINTS:\n- ta_tr (Task Achievement / Response): ${maxTa}\n- cc (Coherence & Cohesion): ${maxCc}\n- lr (Lexical Resource): ${maxLr}\n- gra (Grammatical Range & Accuracy): ${maxGra}\n\nSTUDENT RESPONSE:\n${studentAnswer.slice(0, 20_000)}`,
+          });
+
+          const response = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: { parts },
+            config: {
+              systemInstruction:
+                'You are a strict IELTS Writing examiner. Grade the student writing strictly using IELTS Writing criteria: Task Achievement/Response (ta_tr), Coherence & Cohesion (cc), Lexical Resource (lr), and Grammatical Range & Accuracy (gra). Output ONLY numeric point scores in the JSON fields. Never include explanations, feedback, comments, or prose.',
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  ta_tr: { type: Type.NUMBER },
+                  cc: { type: Type.NUMBER },
+                  lr: { type: Type.NUMBER },
+                  gra: { type: Type.NUMBER },
+                },
+                required: ['ta_tr', 'cc', 'lr', 'gra'],
+              },
+            },
+          });
+
+          const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<
+            string,
+            unknown
+          >;
+          const ta_tr = clampGradeScore(parsed.ta_tr, maxTa, useHalfBand);
+          const cc = clampGradeScore(parsed.cc, maxCc, useHalfBand);
+          const lr = clampGradeScore(parsed.lr, maxLr, useHalfBand);
+          const gra = clampGradeScore(parsed.gra, maxGra, useHalfBand);
+          const totalMax = maxTa + maxCc + maxLr + maxGra;
+          const rawScore =
+            totalMax > 0
+              ? ((ta_tr + cc + lr + gra) / totalMax) * safeMaxPoints
+              : 0;
+          const score = clampGradeScore(rawScore, safeMaxPoints, useHalfBand);
+
+          res.json({
+            mode: 'ielts',
+            criteriaScores: { ta_tr, cc, lr, gra },
+            score,
+          });
+          return;
+        }
+
+        parts.push({
+          text: `TASK PROMPT:\n${promptText}\n\n${wordTargetLine}${extraNote}\n\nMAXIMUM POINTS: ${safeMaxPoints}\n\nSTUDENT RESPONSE:\n${studentAnswer.slice(0, 20_000)}`,
+        });
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            systemInstruction:
+              'You are a strict English writing examiner. Grade the student writing on task completion, clarity, organization, vocabulary, and grammar out of the given MAXIMUM POINTS. Output ONLY the numeric score in the JSON field. Never include explanations, feedback, comments, or prose.',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                score: { type: Type.NUMBER },
+              },
+              required: ['score'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<
+          string,
+          unknown
+        >;
+        const score = clampGradeScore(parsed.score, safeMaxPoints, useHalfBand);
+
+        res.json({
+          mode: 'direct',
+          score,
+        });
+      } catch (error) {
+        console.error('Error in /api/ai/grade-writing:', error);
+        res.status(500).json({
+          error:
+            error instanceof Error
+              ? error.message
+              : 'AI writing grading failed.',
         });
       }
     }
