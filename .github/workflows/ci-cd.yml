@@ -80,6 +80,10 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Set up Bun
+        if: steps.vercel_check.outputs.enabled == 'true'
+        uses: oven-sh/setup-bun@v2
+
       - name: Install Vercel CLI
         if: steps.vercel_check.outputs.enabled == 'true'
         run: npm install --global vercel@latest
@@ -131,6 +135,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
+
+      - name: Set up Bun
+        if: steps.vercel_check.outputs.enabled == 'true'
+        uses: oven-sh/setup-bun@v2
 
       - name: Install Vercel CLI
         if: steps.vercel_check.outputs.enabled == 'true'
