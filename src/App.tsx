@@ -174,6 +174,7 @@ function ExamFlowRoot() {
   const [useDemoMode, setUseDemoMode] = useState<boolean>(() =>
     bootSeed.session ? bootSeed.session.useDemoMode : !isFirebaseConfigured
   );
+  const [demoModeAvailable, setDemoModeAvailable] = useState<boolean>(false);
   const [initializing, setInitializing] = useState<boolean>(
     () => !bootSeed.session
   );
@@ -243,6 +244,7 @@ function ExamFlowRoot() {
       try {
         const session = await restoreJwtSession();
         if (!mounted) return;
+        setDemoModeAvailable(Boolean(session.demoModeAvailable));
 
         if (session.authenticated && session.user) {
           if (!isFirebaseConfigured || session.user.isDemo) {
@@ -723,6 +725,7 @@ function ExamFlowRoot() {
       <AuthScreen
         pendingTestTitle={pendingTestMeta?.title || null}
         initialPendingEmail={pendingAuthEmail}
+        demoModeAvailable={demoModeAvailable}
         onAuthenticated={handleAuthenticated}
       />
     );

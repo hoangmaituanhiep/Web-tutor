@@ -1,5 +1,3 @@
-export const ADMIN_EMAIL = 'hoangmaituanhiep@gmail.com';
-
 export type UserRole = 'teacher' | 'student';
 
 export interface UserProfile {

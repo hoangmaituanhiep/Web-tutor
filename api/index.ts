@@ -6,15 +6,35 @@ import express, {
 } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
-const ADMIN_EMAIL = 'hoangmaituanhiep@gmail.com';
+const SERVER_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const SERVER_FIREBASE_PROJECT_ID = (
+  process.env.FIREBASE_PROJECT_ID ||
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  ''
+).trim();
+const SERVER_FIREBASE_DATABASE_ID =
+  (
+    process.env.FIREBASE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_DATABASE_ID ||
+    '(default)'
+  ).trim() || '(default)';
+const DEMO_MODE_SECRET = (process.env.DEMO_MODE_SECRET || '').trim();
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+
 const JWT_COOKIE_NAME = 'web_tutor_jwt';
-const JWT_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+const CSRF_COOKIE_NAME = 'web_tutor_csrf';
+const CSRF_HEADER_NAME = 'x-csrf-token';
+const JWT_TTL_SECONDS = 60 * 60; // 1 hour
+const AUTH_RATE_LIMIT_MAX = 5;
+const AUTH_RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
+const MAX_REVOKED_JTIS = 10_000;
 
 // Runtime HS256 secret: use process.env.JWT_SECRET or ephemeral 256-bit key
 const JWT_SECRET =
   process.env.JWT_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
 interface SessionClaims {
+  jti: string;
   sub: string;
   email: string;
   displayName: string;
@@ -25,6 +45,15 @@ interface SessionClaims {
   createdAt: string;
   iat: number;
   exp: number;
+}
+
+interface ServerAccountBinding {
+  uid: string;
+  email: string;
+  role: 'teacher' | 'student';
+  verified: boolean;
+  isAdmin: boolean;
+  updatedAt: number;
 }
 
 interface ServerTeacherAccount {
@@ -61,6 +90,13 @@ interface ServerNotification {
   createdAt: string;
 }
 
+// Revoked JWT jti denylist (bounded map: jti -> exp unix seconds)
+const revokedJtiStore = new Map<string, number>();
+// Server-side account bindings for active non-demo sessions
+const serverAccountBindings = new Map<string, ServerAccountBinding>();
+// IP-based rate limiting buckets
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
 const demoTeachersByUid = new Map<string, ServerTeacherAccount>([
   [
     'demo-teacher-01',
@@ -71,7 +107,7 @@ const demoTeachersByUid = new Map<string, ServerTeacherAccount>([
       verified: true,
       createdAt: '2026-12-05T09:00:00.000Z',
       verifiedAt: '2026-12-05T09:00:00.000Z',
-      verifiedBy: ADMIN_EMAIL,
+      verifiedBy: 'Administrator',
     },
   ],
 ]);
@@ -84,6 +120,125 @@ let cachedGoogleJwks: {
   keys: Record<string, crypto.JsonWebKey>;
   expiresAt: number;
 } | null = null;
+
+function isDemoModeAllowed(): boolean {
+  return !IS_PRODUCTION && Boolean(DEMO_MODE_SECRET);
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function logSecurityAnomaly(
+  event: string,
+  req: Request,
+  details: Record<string, unknown> = {}
+): void {
+  console.warn(
+    '[SECURITY ALERT]',
+    JSON.stringify({
+      event,
+      ip: getClientIp(req),
+      method: req.method,
+      path: req.originalUrl || req.path,
+      ...details,
+      timestamp: new Date().toISOString(),
+    })
+  );
+}
+
+function pruneRevokedJtis(): void {
+  const now = Math.floor(Date.now() / 1000);
+  for (const [jti, exp] of revokedJtiStore.entries()) {
+    if (exp <= now) {
+      revokedJtiStore.delete(jti);
+    }
+  }
+  if (revokedJtiStore.size > MAX_REVOKED_JTIS) {
+    const excess = revokedJtiStore.size - MAX_REVOKED_JTIS;
+    let removed = 0;
+    for (const key of revokedJtiStore.keys()) {
+      revokedJtiStore.delete(key);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+}
+
+function revokeSessionJwt(claims: SessionClaims | null): void {
+  if (!claims?.jti) return;
+  pruneRevokedJtis();
+  revokedJtiStore.set(claims.jti, claims.exp);
+}
+
+function createRateLimiter(options: {
+  prefix: string;
+  max: number;
+  windowMs: number;
+}) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    const key = `${options.prefix}:${getClientIp(req)}`;
+    const existing = rateLimitBuckets.get(key);
+
+    if (rateLimitBuckets.size > 5000) {
+      for (const [k, v] of rateLimitBuckets.entries()) {
+        if (v.resetAt <= now) rateLimitBuckets.delete(k);
+      }
+    }
+
+    if (!existing || existing.resetAt <= now) {
+      rateLimitBuckets.set(key, {
+        count: 1,
+        resetAt: now + options.windowMs,
+      });
+      next();
+      return;
+    }
+
+    existing.count += 1;
+    if (existing.count > options.max) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((existing.resetAt - now) / 1000)
+      );
+      res.setHeader('Retry-After', String(retryAfterSec));
+      logSecurityAnomaly('rate_limit_exceeded', req, {
+        limiter: options.prefix,
+        count: existing.count,
+      });
+      res.status(429).json({
+        error: `Too many requests. Please wait ${retryAfterSec}s before trying again.`,
+      });
+      return;
+    }
+
+    next();
+  };
+}
+
+const authSessionRateLimit = createRateLimiter({
+  prefix: 'auth_session',
+  max: AUTH_RATE_LIMIT_MAX,
+  windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+});
+
+const teacherRequestRateLimit = createRateLimiter({
+  prefix: 'teacher_request',
+  max: 5,
+  windowMs: 60 * 1000,
+});
 
 function base64UrlEncode(input: string | Buffer): string {
   return Buffer.from(input)
@@ -100,12 +255,13 @@ function base64UrlDecode(input: string): Buffer {
 }
 
 function signSessionJwt(
-  claims: Omit<SessionClaims, 'iat' | 'exp'>,
+  claims: Omit<SessionClaims, 'jti' | 'iat' | 'exp'>,
   ttlSeconds = JWT_TTL_SECONDS
-): string {
+): { token: string; claims: SessionClaims } {
   const now = Math.floor(Date.now() / 1000);
   const fullPayload: SessionClaims = {
     ...claims,
+    jti: crypto.randomUUID(),
     iat: now,
     exp: now + ttlSeconds,
   };
@@ -116,7 +272,10 @@ function signSessionJwt(
     .createHmac('sha256', JWT_SECRET)
     .update(signingInput)
     .digest();
-  return `${signingInput}.${base64UrlEncode(sig)}`;
+  return {
+    token: `${signingInput}.${base64UrlEncode(sig)}`,
+    claims: fullPayload,
+  };
 }
 
 function verifySessionJwt(token: string): SessionClaims | null {
@@ -144,7 +303,11 @@ function verifySessionJwt(token: string): SessionClaims | null {
       base64UrlDecode(payloadB64).toString('utf8')
     ) as SessionClaims;
     const now = Math.floor(Date.now() / 1000);
-    if (!payload.sub || !payload.exp || payload.exp <= now) {
+    if (!payload.sub || !payload.jti || !payload.exp || payload.exp <= now) {
+      return null;
+    }
+    pruneRevokedJtis();
+    if (revokedJtiStore.has(payload.jti)) {
       return null;
     }
     return payload;
@@ -195,53 +358,112 @@ function isHttpsRequest(req: Request): boolean {
   return Boolean(req.secure);
 }
 
+function appendSetCookie(res: Response, cookieValue: string): void {
+  const current = res.getHeader('Set-Cookie');
+  if (!current) {
+    res.setHeader('Set-Cookie', [cookieValue]);
+  } else if (Array.isArray(current)) {
+    res.setHeader('Set-Cookie', [...current.map(String), cookieValue]);
+  } else {
+    res.setHeader('Set-Cookie', [String(current), cookieValue]);
+  }
+}
+
+function ensureCsrfCookie(req: Request, res: Response): string {
+  const cookies = parseCookies(req);
+  const existing = cookies[CSRF_COOKIE_NAME];
+  if (existing && /^[a-f0-9]{64}$/.test(existing)) {
+    return existing;
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+  appendSetCookie(
+    res,
+    `${CSRF_COOKIE_NAME}=${token}; Path=/; Max-Age=${JWT_TTL_SECONDS}; SameSite=Lax${secureFlag}`
+  );
+  return token;
+}
+
 function setJwtCookie(req: Request, res: Response, token: string): void {
   const encoded = encodeURIComponent(token);
-  if (isHttpsRequest(req)) {
-    res.setHeader(
-      'Set-Cookie',
-      `${JWT_COOKIE_NAME}=${encoded}; Path=/; Max-Age=${JWT_TTL_SECONDS}; HttpOnly; Secure; SameSite=None; Partitioned`
-    );
-  } else {
-    res.setHeader(
-      'Set-Cookie',
-      `${JWT_COOKIE_NAME}=${encoded}; Path=/; Max-Age=${JWT_TTL_SECONDS}; HttpOnly; SameSite=Lax`
-    );
-  }
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+  appendSetCookie(
+    res,
+    `${JWT_COOKIE_NAME}=${encoded}; Path=/; Max-Age=${JWT_TTL_SECONDS}; HttpOnly; SameSite=Lax${secureFlag}`
+  );
+  ensureCsrfCookie(req, res);
 }
 
-function clearJwtCookie(req: Request, res: Response): void {
-  if (isHttpsRequest(req)) {
-    res.setHeader(
-      'Set-Cookie',
-      `${JWT_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=None; Partitioned`
-    );
-  } else {
-    res.setHeader(
-      'Set-Cookie',
-      `${JWT_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax`
-    );
-  }
+function clearAuthCookies(req: Request, res: Response): void {
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+  appendSetCookie(
+    res,
+    `${JWT_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax${secureFlag}`
+  );
+  appendSetCookie(
+    res,
+    `${CSRF_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax${secureFlag}`
+  );
 }
 
-function verifyMutationOriginOrHeader(req: Request): boolean {
-  if (req.headers['x-requested-with'] === 'XMLHttpRequest') {
-    return true;
+function getExpectedRequestHost(req: Request): string {
+  const forwardedHost = req.headers['x-forwarded-host'];
+  if (typeof forwardedHost === 'string' && forwardedHost.trim()) {
+    return forwardedHost.split(',')[0].trim().toLowerCase();
   }
-  const origin = req.headers.origin;
-  const host =
-    (typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host'].split(',')[0].trim()
-      : req.headers.host) || '';
-  if (typeof origin === 'string' && host) {
-    try {
-      const originHost = new URL(origin).host;
-      return originHost === host;
-    } catch {
-      return false;
+  return (req.headers.host || '').trim().toLowerCase();
+}
+
+function verifyMutationCsrf(req: Request): { ok: boolean; reason?: string } {
+  const expectedHost = getExpectedRequestHost(req);
+
+  // 1. Validate Sec-Fetch-Site when sent by browser
+  const secFetchSite = req.headers['sec-fetch-site'];
+  if (typeof secFetchSite === 'string' && secFetchSite.trim()) {
+    const normalized = secFetchSite.trim().toLowerCase();
+    if (normalized !== 'same-origin') {
+      return { ok: false, reason: `invalid_sec_fetch_site:${normalized}` };
     }
   }
-  return false;
+
+  // 2. Strictly validate Origin (or Referer origin) matches request host
+  const originHeader = req.headers.origin;
+  const refererHeader = req.headers.referer;
+  const sourceUrl =
+    typeof originHeader === 'string' && originHeader.trim()
+      ? originHeader.trim()
+      : typeof refererHeader === 'string' && refererHeader.trim()
+        ? refererHeader.trim()
+        : '';
+
+  if (!sourceUrl || !expectedHost) {
+    return { ok: false, reason: 'missing_origin_or_host' };
+  }
+
+  try {
+    const parsedHost = new URL(sourceUrl).host.toLowerCase();
+    if (parsedHost !== expectedHost) {
+      return { ok: false, reason: `origin_mismatch:${parsedHost}` };
+    }
+  } catch {
+    return { ok: false, reason: 'malformed_origin' };
+  }
+
+  // 3. Double-submit CSRF cookie vs X-CSRF-Token header check
+  const cookies = parseCookies(req);
+  const cookieToken = (cookies[CSRF_COOKIE_NAME] || '').trim();
+  const rawHeaderToken = req.headers[CSRF_HEADER_NAME];
+  const headerToken =
+    typeof rawHeaderToken === 'string' ? rawHeaderToken.trim() : '';
+
+  if (!cookieToken || !headerToken) {
+    return { ok: false, reason: 'missing_double_submit_csrf_token' };
+  }
+  if (!timingSafeStringEqual(cookieToken, headerToken)) {
+    return { ok: false, reason: 'csrf_token_mismatch' };
+  }
+
+  return { ok: true };
 }
 
 function requireCsrfForMutation(
@@ -249,7 +471,9 @@ function requireCsrfForMutation(
   res: Response,
   next: NextFunction
 ): void {
-  if (!verifyMutationOriginOrHeader(req)) {
+  const result = verifyMutationCsrf(req);
+  if (!result.ok) {
+    logSecurityAnomaly('csrf_blocked', req, { reason: result.reason });
     res.status(403).json({ error: 'Cross-site request blocked.' });
     return;
   }
@@ -262,19 +486,51 @@ function getAuthenticatedSession(req: Request): SessionClaims | null {
   const claims = verifySessionJwt(token);
   if (!claims) return null;
 
-  if (
-    claims.isDemo &&
-    claims.role === 'teacher' &&
-    !claims.isAdmin &&
-    claims.email.toLowerCase() !== ADMIN_EMAIL
-  ) {
-    const teacherRecord =
-      demoTeachersByUid.get(claims.sub) ||
-      (() => {
-        const mappedUid = demoTeacherUidByEmail.get(claims.email.toLowerCase());
-        return mappedUid ? demoTeachersByUid.get(mappedUid) : undefined;
-      })();
-    if (teacherRecord && !teacherRecord.verified) {
+  if (claims.isDemo) {
+    if (!isDemoModeAllowed()) {
+      logSecurityAnomaly('demo_token_rejected_in_prod_or_disabled', req, {
+        sub: claims.sub,
+      });
+      return null;
+    }
+    if (claims.isAdmin) {
+      logSecurityAnomaly('demo_admin_claim_rejected', req, {
+        sub: claims.sub,
+      });
+      return null;
+    }
+    if (claims.role === 'teacher') {
+      const teacherRecord =
+        demoTeachersByUid.get(claims.sub) ||
+        (() => {
+          const mappedUid = demoTeacherUidByEmail.get(
+            claims.email.toLowerCase()
+          );
+          return mappedUid ? demoTeachersByUid.get(mappedUid) : undefined;
+        })();
+      if (
+        !teacherRecord ||
+        !teacherRecord.verified ||
+        teacherRecord.email.toLowerCase() !== claims.email.toLowerCase()
+      ) {
+        return null;
+      }
+    }
+    return claims;
+  }
+
+  // Bind non-demo JWT sub/email/role/isAdmin to server-side record when present
+  const binding = serverAccountBindings.get(claims.sub);
+  if (binding) {
+    if (
+      binding.email.toLowerCase() !== claims.email.toLowerCase() ||
+      binding.isAdmin !== claims.isAdmin ||
+      binding.role !== claims.role ||
+      (binding.role === 'teacher' && !binding.verified && !binding.isAdmin)
+    ) {
+      logSecurityAnomaly('jwt_account_binding_mismatch', req, {
+        sub: claims.sub,
+      });
       return null;
     }
   }
@@ -312,7 +568,7 @@ function requireVerifiedTeacherOrAdmin(
   }
   if (!session.verified && !session.isAdmin) {
     res.status(403).json({
-      error: 'Teacher account is awaiting admin verification.',
+      error: 'Teacher account is awaiting administrator verification.',
       pendingVerification: true,
     });
     return;
@@ -331,8 +587,21 @@ function requireAdmin(
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  if (!session.isAdmin || session.email.toLowerCase() !== ADMIN_EMAIL) {
-    res.status(403).json({ error: 'Admin access required.' });
+  if (session.isDemo) {
+    logSecurityAnomaly('demo_session_admin_endpoint_attempt', req, {
+      sub: session.sub,
+      email: session.email,
+      role: session.role,
+    });
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
+  if (!session.isAdmin) {
+    logSecurityAnomaly('unauthorized_admin_endpoint_attempt', req, {
+      sub: session.sub,
+      email: session.email,
+    });
+    res.status(403).json({ error: 'Administrator access required.' });
     return;
   }
   (req as Request & { session: SessionClaims }).session = session;
@@ -440,6 +709,7 @@ async function fetchFirestoreUserDoc(
   displayName: string;
   role: 'teacher' | 'student';
   verified: boolean;
+  isAdmin: boolean;
   createdAt: string;
 } | null> {
   if (!/^[a-zA-Z0-9_-]+$/.test(projectId)) {
@@ -466,16 +736,15 @@ async function fetchFirestoreUserDoc(
   };
   const fields = doc.fields || {};
   const roleVal = fields.role?.stringValue === 'teacher' ? 'teacher' : 'student';
-  const verifiedVal =
-    typeof fields.verified?.booleanValue === 'boolean'
-      ? fields.verified.booleanValue
-      : roleVal === 'student';
+  const verifiedVal = fields.verified?.booleanValue === true;
+  const isAdminVal = fields.isAdmin?.booleanValue === true;
   return {
     uid: fields.uid?.stringValue || uid,
     email: fields.email?.stringValue || '',
     displayName: fields.displayName?.stringValue || 'Web-tutor User',
     role: roleVal,
     verified: verifiedVal,
+    isAdmin: isAdminVal,
     createdAt: fields.createdAt?.stringValue || new Date().toISOString(),
   };
 }
@@ -801,16 +1070,32 @@ export function createApiApp(): express.Express {
     res.json({ ok: true });
   });
 
+  app.get('/api/auth/csrf', (req: Request, res: Response) => {
+    const csrfToken = ensureCsrfCookie(req, res);
+    res.json({
+      csrfToken,
+      demoModeAvailable: isDemoModeAllowed(),
+    });
+  });
+
   app.get('/api/auth/session', (req: Request, res: Response) => {
+    const csrfToken = ensureCsrfCookie(req, res);
     const session = getAuthenticatedSession(req);
     if (!session) {
-      res.json({ authenticated: false, user: null });
+      res.json({
+        authenticated: false,
+        user: null,
+        csrfToken,
+        demoModeAvailable: isDemoModeAllowed(),
+      });
       return;
     }
     const { token } = extractRequestToken(req);
     res.json({
       authenticated: true,
       token: token || undefined,
+      csrfToken,
+      demoModeAvailable: isDemoModeAllowed(),
       user: {
         uid: session.sub,
         email: session.email,
@@ -826,75 +1111,88 @@ export function createApiApp(): express.Express {
 
   app.post(
     '/api/auth/session',
+    authSessionRateLimit,
     requireCsrfForMutation,
     async (req: Request, res: Response) => {
       try {
         const body = req.body as {
           mode?: unknown;
           idToken?: unknown;
-          projectId?: unknown;
-          databaseId?: unknown;
           uid?: unknown;
           email?: unknown;
           displayName?: unknown;
           role?: unknown;
           isSignUp?: unknown;
+          demoSecret?: unknown;
         };
 
         if (body.mode === 'firebase') {
-          if (
-            typeof body.idToken !== 'string' ||
-            typeof body.projectId !== 'string' ||
-            !body.idToken.trim() ||
-            !body.projectId.trim()
-          ) {
-            res
-              .status(400)
-              .json({ error: 'idToken and projectId are required.' });
+          if (typeof body.idToken !== 'string' || !body.idToken.trim()) {
+            res.status(400).json({ error: 'idToken is required.' });
             return;
           }
-
-          const claims = await verifyFirebaseIdToken(
-            body.idToken.trim(),
-            body.projectId.trim()
-          );
-          const dbId =
-            typeof body.databaseId === 'string' ? body.databaseId : '(default)';
-          const fbUser = await fetchFirestoreUserDoc(
-            body.idToken.trim(),
-            body.projectId.trim(),
-            dbId,
-            claims.sub
-          );
-
-          const email = (fbUser?.email || claims.email || '').toLowerCase();
-          const isAdmin =
-            email === ADMIN_EMAIL && claims.email_verified === true;
-          const role: 'teacher' | 'student' = isAdmin
-            ? 'teacher'
-            : fbUser?.role || 'student';
-          const verified = isAdmin
-            ? true
-            : role === 'student'
-              ? true
-              : Boolean(fbUser?.verified);
-
-          if (role === 'teacher' && !verified) {
-            clearJwtCookie(req, res);
-            res.status(403).json({
-              pendingVerification: true,
-              error: `Teacher account is awaiting verification by ${ADMIN_EMAIL}.`,
+          if (!SERVER_FIREBASE_PROJECT_ID) {
+            res.status(503).json({
+              error: 'Server Firebase verification is not configured.',
             });
             return;
           }
 
-          const sessionClaims = {
-            sub: claims.sub,
-            email,
+          const verifiedToken = await verifyFirebaseIdToken(
+            body.idToken.trim(),
+            SERVER_FIREBASE_PROJECT_ID
+          );
+          const tokenEmail = (verifiedToken.email || '').trim().toLowerCase();
+          if (!tokenEmail) {
+            res
+              .status(401)
+              .json({ error: 'Verified Firebase token is missing email.' });
+            return;
+          }
+          const emailVerified = verifiedToken.email_verified === true;
+
+          const fbUser = await fetchFirestoreUserDoc(
+            body.idToken.trim(),
+            SERVER_FIREBASE_PROJECT_ID,
+            SERVER_FIREBASE_DATABASE_ID,
+            verifiedToken.sub
+          );
+
+          // Admin privilege comes strictly from server-trusted Firestore flag
+          // or server-only ADMIN_EMAIL env with a verified token email.
+          const isAdmin = Boolean(
+            fbUser?.isAdmin === true ||
+              (SERVER_ADMIN_EMAIL &&
+                tokenEmail === SERVER_ADMIN_EMAIL &&
+                emailVerified)
+          );
+          const role: 'teacher' | 'student' = isAdmin
+            ? 'teacher'
+            : fbUser?.role === 'teacher'
+              ? 'teacher'
+              : 'student';
+          const verified = isAdmin
+            ? true
+            : role === 'teacher'
+              ? Boolean(fbUser?.verified)
+              : Boolean(fbUser?.verified && emailVerified);
+
+          if (role === 'teacher' && !verified) {
+            clearAuthCookies(req, res);
+            res.status(403).json({
+              pendingVerification: true,
+              error: 'Teacher account is awaiting administrator verification.',
+            });
+            return;
+          }
+
+          const sessionData = {
+            sub: verifiedToken.sub,
+            email: tokenEmail,
             displayName:
               fbUser?.displayName ||
-              claims.name ||
-              email.split('@')[0] ||
+              verifiedToken.name ||
+              tokenEmail.split('@')[0] ||
               'Web-tutor User',
             role,
             verified,
@@ -902,143 +1200,178 @@ export function createApiApp(): express.Express {
             isDemo: false,
             createdAt: fbUser?.createdAt || new Date().toISOString(),
           };
-          const jwt = signSessionJwt(sessionClaims);
+          serverAccountBindings.set(verifiedToken.sub, {
+            uid: verifiedToken.sub,
+            email: tokenEmail,
+            role,
+            verified,
+            isAdmin,
+            updatedAt: Date.now(),
+          });
+          const { token: jwt } = signSessionJwt(sessionData);
           setJwtCookie(req, res, jwt);
+          const csrfToken = ensureCsrfCookie(req, res);
           res.json({
             authenticated: true,
             token: jwt,
+            csrfToken,
+            demoModeAvailable: isDemoModeAllowed(),
             user: {
-              uid: sessionClaims.sub,
-              email: sessionClaims.email,
-              displayName: sessionClaims.displayName,
-              role: sessionClaims.role,
-              verified: sessionClaims.verified,
-              isAdmin: sessionClaims.isAdmin,
+              uid: sessionData.sub,
+              email: sessionData.email,
+              displayName: sessionData.displayName,
+              role: sessionData.role,
+              verified: sessionData.verified,
+              isAdmin: sessionData.isAdmin,
               isDemo: false,
-              createdAt: sessionClaims.createdAt,
+              createdAt: sessionData.createdAt,
             },
           });
           return;
         }
 
-        // Demo Mode session issuance
-        const rawEmail =
-          typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-        const rawUid =
-          typeof body.uid === 'string' ? body.uid.trim() : '';
-        const rawName =
-          typeof body.displayName === 'string' ? body.displayName.trim() : '';
-        const requestedRole: 'teacher' | 'student' =
-          body.role === 'teacher' ? 'teacher' : 'student';
-        const isSignUp = Boolean(body.isSignUp);
-
-        if (!rawEmail) {
-          res.status(400).json({ error: 'Email is required.' });
-          return;
-        }
-
-        const isAdmin = rawEmail === ADMIN_EMAIL;
-        const isBuiltinTeacher =
-          rawUid === 'demo-teacher-01' &&
-          rawEmail === 'eleanor.vance@web-tutor.demo';
-
-        if (requestedRole === 'teacher' && !isAdmin && !isBuiltinTeacher) {
-          const existingUid = demoTeacherUidByEmail.get(rawEmail);
-          let teacherRec = existingUid
-            ? demoTeachersByUid.get(existingUid)
-            : undefined;
-
-          if (!teacherRec || isSignUp) {
-            const teacherUid =
-              existingUid || rawUid || `demo-teacher-${Date.now()}`;
-            teacherRec = {
-              uid: teacherUid,
-              email: rawEmail,
-              displayName:
-                rawName || rawEmail.split('@')[0].replace(/[._]/g, ' '),
-              verified: false,
-              createdAt: new Date().toISOString(),
-            };
-            demoTeachersByUid.set(teacherUid, teacherRec);
-            demoTeacherUidByEmail.set(rawEmail, teacherUid);
+        if (body.mode === 'demo') {
+          if (!isDemoModeAllowed()) {
+            logSecurityAnomaly('demo_login_attempt_blocked', req, {
+              isProduction: IS_PRODUCTION,
+            });
+            res.status(403).json({ error: 'Demo mode is disabled.' });
+            return;
           }
 
-          if (!teacherRec.verified) {
-            clearJwtCookie(req, res);
-            res.status(403).json({
-              pendingVerification: true,
-              teacherAccount: teacherRec,
-              error: `Teacher account is awaiting verification by ${ADMIN_EMAIL}.`,
+          const providedSecret =
+            typeof body.demoSecret === 'string'
+              ? body.demoSecret.trim()
+              : (req.header('x-demo-secret') || '').trim();
+          if (
+            !providedSecret ||
+            !timingSafeStringEqual(DEMO_MODE_SECRET, providedSecret)
+          ) {
+            logSecurityAnomaly('demo_secret_invalid', req);
+            res.status(403).json({ error: 'Invalid demo access code.' });
+            return;
+          }
+
+          const rawEmail =
+            typeof body.email === 'string'
+              ? body.email.trim().toLowerCase()
+              : '';
+          const rawUid = typeof body.uid === 'string' ? body.uid.trim() : '';
+          const rawName =
+            typeof body.displayName === 'string' ? body.displayName.trim() : '';
+          const requestedRole: 'teacher' | 'student' =
+            body.role === 'teacher' ? 'teacher' : 'student';
+          const isSignUp = Boolean(body.isSignUp);
+
+          if (!rawEmail) {
+            res.status(400).json({ error: 'Email is required.' });
+            return;
+          }
+
+          // Demo sessions can never hold admin privileges
+          const isBuiltinTeacher =
+            rawUid === 'demo-teacher-01' &&
+            rawEmail === 'eleanor.vance@web-tutor.demo';
+
+          if (requestedRole === 'teacher' && !isBuiltinTeacher) {
+            const existingUid = demoTeacherUidByEmail.get(rawEmail);
+            let teacherRec = existingUid
+              ? demoTeachersByUid.get(existingUid)
+              : undefined;
+
+            if (!teacherRec || isSignUp) {
+              const teacherUid =
+                existingUid || rawUid || `demo-teacher-${Date.now()}`;
+              teacherRec = {
+                uid: teacherUid,
+                email: rawEmail,
+                displayName:
+                  rawName || rawEmail.split('@')[0].replace(/[._]/g, ' '),
+                verified: false,
+                createdAt: new Date().toISOString(),
+              };
+              demoTeachersByUid.set(teacherUid, teacherRec);
+              demoTeacherUidByEmail.set(rawEmail, teacherUid);
+            }
+
+            if (!teacherRec.verified) {
+              clearAuthCookies(req, res);
+              res.status(403).json({
+                pendingVerification: true,
+                teacherAccount: teacherRec,
+                error: 'Teacher account is awaiting administrator verification.',
+              });
+              return;
+            }
+
+            const sessionData = {
+              sub: teacherRec.uid,
+              email: teacherRec.email,
+              displayName: teacherRec.displayName,
+              role: 'teacher' as const,
+              verified: true,
+              isAdmin: false,
+              isDemo: true,
+              createdAt: teacherRec.createdAt,
+            };
+            const { token: jwt } = signSessionJwt(sessionData);
+            setJwtCookie(req, res, jwt);
+            const csrfToken = ensureCsrfCookie(req, res);
+            res.json({
+              authenticated: true,
+              token: jwt,
+              csrfToken,
+              demoModeAvailable: true,
+              user: {
+                uid: sessionData.sub,
+                email: sessionData.email,
+                displayName: sessionData.displayName,
+                role: sessionData.role,
+                verified: true,
+                isAdmin: false,
+                isDemo: true,
+                createdAt: sessionData.createdAt,
+              },
             });
             return;
           }
 
-          const sessionClaims = {
-            sub: teacherRec.uid,
-            email: teacherRec.email,
-            displayName: teacherRec.displayName,
-            role: 'teacher' as const,
-            verified: true,
+          const finalUid = rawUid || `demo-${requestedRole}-${Date.now()}`;
+          const finalName =
+            rawName || rawEmail.split('@')[0].replace(/[._]/g, ' ');
+          const sessionData = {
+            sub: finalUid,
+            email: rawEmail,
+            displayName: finalName,
+            role: requestedRole,
+            verified: requestedRole === 'student' ? true : isBuiltinTeacher,
             isAdmin: false,
             isDemo: true,
-            createdAt: teacherRec.createdAt,
+            createdAt: new Date().toISOString(),
           };
-          const jwt = signSessionJwt(sessionClaims);
+          const { token: jwt } = signSessionJwt(sessionData);
           setJwtCookie(req, res, jwt);
+          const csrfToken = ensureCsrfCookie(req, res);
           res.json({
             authenticated: true,
             token: jwt,
+            csrfToken,
+            demoModeAvailable: true,
             user: {
-              uid: sessionClaims.sub,
-              email: sessionClaims.email,
-              displayName: sessionClaims.displayName,
-              role: sessionClaims.role,
-              verified: true,
+              uid: sessionData.sub,
+              email: sessionData.email,
+              displayName: sessionData.displayName,
+              role: sessionData.role,
+              verified: sessionData.verified,
               isAdmin: false,
               isDemo: true,
-              createdAt: sessionClaims.createdAt,
+              createdAt: sessionData.createdAt,
             },
           });
           return;
         }
 
-        const finalUid =
-          rawUid ||
-          (isAdmin ? 'demo-admin-01' : `demo-${requestedRole}-${Date.now()}`);
-        const finalRole: 'teacher' | 'student' = isAdmin
-          ? 'teacher'
-          : requestedRole;
-        const finalName =
-          rawName ||
-          (isAdmin
-            ? 'Hoang Mai Tuan Hiep (Admin)'
-            : rawEmail.split('@')[0].replace(/[._]/g, ' '));
-        const sessionClaims = {
-          sub: finalUid,
-          email: rawEmail,
-          displayName: finalName,
-          role: finalRole,
-          verified: true,
-          isAdmin,
-          isDemo: true,
-          createdAt: new Date().toISOString(),
-        };
-        const jwt = signSessionJwt(sessionClaims);
-        setJwtCookie(req, res, jwt);
-        res.json({
-          authenticated: true,
-          token: jwt,
-          user: {
-            uid: sessionClaims.sub,
-            email: sessionClaims.email,
-            displayName: sessionClaims.displayName,
-            role: sessionClaims.role,
-            verified: true,
-            isAdmin,
-            isDemo: true,
-            createdAt: sessionClaims.createdAt,
-          },
-        });
+        res.status(400).json({ error: 'Unsupported authentication mode.' });
       } catch (err) {
         console.error('Error in POST /api/auth/session:', err);
         res.status(401).json({
@@ -1055,51 +1388,61 @@ export function createApiApp(): express.Express {
     '/api/auth/session',
     requireCsrfForMutation,
     (req: Request, res: Response) => {
-      clearJwtCookie(req, res);
+      const session = getAuthenticatedSession(req);
+      revokeSessionJwt(session);
+      clearAuthCookies(req, res);
       res.json({ ok: true });
     }
   );
 
   app.post(
     '/api/notifications/teacher-request',
+    teacherRequestRateLimit,
     requireCsrfForMutation,
     async (req: Request, res: Response) => {
       try {
         const body = req.body as {
-          uid?: unknown;
-          email?: unknown;
-          displayName?: unknown;
           idToken?: unknown;
-          projectId?: unknown;
+          displayName?: unknown;
         };
 
-        const email =
-          typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-        const uid = typeof body.uid === 'string' ? body.uid.trim() : '';
-        const displayName =
-          typeof body.displayName === 'string'
-            ? body.displayName.trim()
-            : email.split('@')[0];
+        let uid = '';
+        let email = '';
+        let displayName = '';
 
-        if (!email || !uid) {
-          res.status(400).json({ error: 'uid and email are required.' });
-          return;
-        }
-
-        if (
-          typeof body.idToken === 'string' &&
-          typeof body.projectId === 'string' &&
-          body.idToken.trim() &&
-          body.projectId.trim()
-        ) {
-          const claims = await verifyFirebaseIdToken(
-            body.idToken.trim(),
-            body.projectId.trim()
-          );
-          if (claims.sub !== uid) {
-            res.status(403).json({ error: 'Token subject mismatch.' });
+        if (typeof body.idToken === 'string' && body.idToken.trim()) {
+          if (!SERVER_FIREBASE_PROJECT_ID) {
+            res.status(503).json({
+              error: 'Server Firebase verification is not configured.',
+            });
             return;
           }
+          const claims = await verifyFirebaseIdToken(
+            body.idToken.trim(),
+            SERVER_FIREBASE_PROJECT_ID
+          );
+          uid = claims.sub;
+          email = (claims.email || '').trim().toLowerCase();
+          displayName =
+            (typeof body.displayName === 'string'
+              ? body.displayName.trim()
+              : '') ||
+            claims.name ||
+            email.split('@')[0];
+        } else {
+          const session = getAuthenticatedSession(req);
+          if (!session || !session.isDemo || !isDemoModeAllowed()) {
+            res.status(401).json({ error: 'Authentication required.' });
+            return;
+          }
+          uid = session.sub;
+          email = session.email.toLowerCase();
+          displayName = session.displayName || email.split('@')[0];
+        }
+
+        if (!email || !uid) {
+          res.status(400).json({ error: 'Verified account identity required.' });
+          return;
         }
 
         const now = new Date().toISOString();
@@ -1124,7 +1467,7 @@ export function createApiApp(): express.Express {
 
         const notification: ServerNotification = existingNotif || {
           id: `notif-req-${uid}-${Date.now()}`,
-          recipientEmail: ADMIN_EMAIL,
+          recipientEmail: 'admin',
           type: 'teacher_verification_request',
           title: 'Teacher Account Verification Request',
           message: `${displayName || email} (${email}) requested a Teacher account. Verify to allow sign-in.`,
@@ -1140,26 +1483,28 @@ export function createApiApp(): express.Express {
           serverNotifications.unshift(notification);
         }
 
-        const appUrl =
-          process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-            ? process.env.APP_URL
-            : process.env.VERCEL_URL
-              ? `https://${process.env.VERCEL_URL}`
-              : 'http://localhost:3000';
-        const safeName = escapeHtml(displayName || email);
-        const safeEmail = escapeHtml(email);
-        const safeAppUrl = escapeHtml(appUrl);
+        let deliveredViaEmail = false;
+        if (SERVER_ADMIN_EMAIL) {
+          const appUrl =
+            process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
+              ? process.env.APP_URL
+              : process.env.VERCEL_URL
+                ? `https://${process.env.VERCEL_URL}`
+                : 'http://localhost:3000';
+          const safeName = escapeHtml(displayName || email);
+          const safeEmail = escapeHtml(email);
+          const safeAppUrl = escapeHtml(appUrl);
 
-        const deliveredViaEmail = await dispatchEmailNotification({
-          to: ADMIN_EMAIL,
-          subject: `[Web-tutor] Teacher Account Request: ${displayName || email}`,
-          text: `${displayName || email} (${email}) requested a Teacher account on Web-tutor. Sign in as ${ADMIN_EMAIL} at ${appUrl} to verify this account.`,
-          html: `<div style="font-family:sans-serif;color:#4A5759;background:#DEDBD2;padding:24px;"><div style="background:#FFFFFF;border-radius:12px;padding:20px;max-width:520px;"><h2 style="margin:0 0 12px;color:#4A5759;">New Teacher Account Request</h2><p style="margin:0 0 8px;"><strong>Name:</strong> ${safeName}</p><p style="margin:0 0 16px;"><strong>Email:</strong> ${safeEmail}</p><p style="margin:0;">Sign in to <a href="${safeAppUrl}" style="color:#4A5759;font-weight:bold;">Web-tutor</a> as ${ADMIN_EMAIL} to verify and approve this teacher account.</p></div></div>`,
-        });
+          deliveredViaEmail = await dispatchEmailNotification({
+            to: SERVER_ADMIN_EMAIL,
+            subject: `[Web-tutor] Teacher Account Request: ${displayName || email}`,
+            text: `${displayName || email} (${email}) requested a Teacher account on Web-tutor. Sign in as administrator at ${appUrl} to verify this account.`,
+            html: `<div style="font-family:sans-serif;color:#4A5759;background:#DEDBD2;padding:24px;"><div style="background:#FFFFFF;border-radius:12px;padding:20px;max-width:520px;"><h2 style="margin:0 0 12px;color:#4A5759;">New Teacher Account Request</h2><p style="margin:0 0 8px;"><strong>Name:</strong> ${safeName}</p><p style="margin:0 0 16px;"><strong>Email:</strong> ${safeEmail}</p><p style="margin:0;">Sign in to <a href="${safeAppUrl}" style="color:#4A5759;font-weight:bold;">Web-tutor</a> as administrator to verify and approve this teacher account.</p></div></div>`,
+          });
+        }
 
         res.json({
           ok: true,
-          notifiedEmail: ADMIN_EMAIL,
           deliveredViaEmail,
           notification,
         });
@@ -1178,12 +1523,17 @@ export function createApiApp(): express.Express {
   app.get('/api/notifications', requireAuth, (req: Request, res: Response) => {
     const session = (req as Request & { session: SessionClaims }).session;
     const filtered = serverNotifications.filter((n) => {
-      if (session.isAdmin && n.recipientEmail.toLowerCase() === ADMIN_EMAIL) {
+      const recip = n.recipientEmail.toLowerCase();
+      if (
+        session.isAdmin &&
+        (recip === 'admin' ||
+          (SERVER_ADMIN_EMAIL && recip === SERVER_ADMIN_EMAIL))
+      ) {
         return true;
       }
       return (
         n.recipientUid === session.sub ||
-        n.recipientEmail.toLowerCase() === session.email.toLowerCase()
+        recip === session.email.toLowerCase()
       );
     });
     res.json({ notifications: filtered });
@@ -1201,10 +1551,13 @@ export function createApiApp(): express.Express {
         res.json({ ok: true });
         return;
       }
+      const recip = notif.recipientEmail.toLowerCase();
       const canAccess =
-        (session.isAdmin && notif.recipientEmail.toLowerCase() === ADMIN_EMAIL) ||
+        (session.isAdmin &&
+          (recip === 'admin' ||
+            (SERVER_ADMIN_EMAIL && recip === SERVER_ADMIN_EMAIL))) ||
         notif.recipientUid === session.sub ||
-        notif.recipientEmail.toLowerCase() === session.email.toLowerCase();
+        recip === session.email.toLowerCase();
       if (!canAccess) {
         res.status(403).json({ error: 'Not allowed.' });
         return;
@@ -1219,6 +1572,7 @@ export function createApiApp(): express.Express {
     requireCsrfForMutation,
     requireAuth,
     (req: Request, res: Response) => {
+      const session = (req as Request & { session: SessionClaims }).session;
       const body = req.body as Partial<ServerNotification>;
       if (
         !body.id ||
@@ -1228,6 +1582,19 @@ export function createApiApp(): express.Express {
         (body.type !== 'writing_submitted' && body.type !== 'writing_graded')
       ) {
         res.status(400).json({ error: 'Invalid writing notification payload.' });
+        return;
+      }
+
+      if (body.type === 'writing_submitted' && body.targetUserId !== session.sub) {
+        res.status(403).json({ error: 'Cannot submit notifications for another user.' });
+        return;
+      }
+      if (
+        body.type === 'writing_graded' &&
+        !session.isAdmin &&
+        !(session.role === 'teacher' && session.verified)
+      ) {
+        res.status(403).json({ error: 'Verified teacher access required.' });
         return;
       }
 
@@ -1319,10 +1686,19 @@ export function createApiApp(): express.Express {
           createdAt: existing?.createdAt || now,
           updatedAt: now,
           verifiedAt: body.verified ? now : undefined,
-          verifiedBy: body.verified ? ADMIN_EMAIL : undefined,
+          verifiedBy: body.verified ? 'Administrator' : undefined,
         };
         demoTeachersByUid.set(uid, updated);
         demoTeacherUidByEmail.set(email, uid);
+
+        const existingBinding = serverAccountBindings.get(uid);
+        if (existingBinding) {
+          serverAccountBindings.set(uid, {
+            ...existingBinding,
+            verified: body.verified,
+            updatedAt: Date.now(),
+          });
+        }
 
         for (const notif of serverNotifications) {
           if (
@@ -1343,8 +1719,8 @@ export function createApiApp(): express.Express {
             ? 'Teacher Account Verified'
             : 'Teacher Verification Pending',
           message: body.verified
-            ? `Your Web-tutor teacher account was verified by ${ADMIN_EMAIL}.`
-            : `Teacher access is currently unverified (${ADMIN_EMAIL}).`,
+            ? 'Your Web-tutor teacher account was verified by an administrator.'
+            : 'Teacher access is currently awaiting administrator verification.',
           targetUserId: uid,
           targetUserName: displayName,
           targetUserEmail: email,
@@ -1359,8 +1735,8 @@ export function createApiApp(): express.Express {
           await dispatchEmailNotification({
             to: email,
             subject: '[Web-tutor] Your Teacher Account Is Verified',
-            text: `Hello ${displayName}, your Web-tutor teacher account has been verified by ${ADMIN_EMAIL}. You can now sign in.`,
-            html: `<div style="font-family:sans-serif;color:#4A5759;background:#DEDBD2;padding:24px;"><div style="background:#FFFFFF;border-radius:12px;padding:20px;max-width:520px;"><h2 style="margin:0 0 12px;color:#4A5759;">Account Verified</h2><p style="margin:0;">Hello ${safeName}, your Web-tutor teacher account has been verified by ${ADMIN_EMAIL}. You can now sign in.</p></div></div>`,
+            text: `Hello ${displayName}, your Web-tutor teacher account has been verified by an administrator. You can now sign in.`,
+            html: `<div style="font-family:sans-serif;color:#4A5759;background:#DEDBD2;padding:24px;"><div style="background:#FFFFFF;border-radius:12px;padding:20px;max-width:520px;"><h2 style="margin:0 0 12px;color:#4A5759;">Account Verified</h2><p style="margin:0;">Hello ${safeName}, your Web-tutor teacher account has been verified by an administrator. You can now sign in.</p></div></div>`,
           });
         }
 

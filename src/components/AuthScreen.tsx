@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Clock, GraduationCap, ShieldCheck, UserCheck } from 'lucide-react';
+import { Clock, GraduationCap, UserCheck } from 'lucide-react';
 import { isFirebaseConfigured } from '../firebaseConfig';
 import {
   demoSignUpOrSignInEmail,
@@ -9,20 +9,26 @@ import {
   signInWithFirebaseGoogle,
   signUpWithFirebaseEmail,
 } from '../services/dataStore';
-import { ADMIN_EMAIL, type UserProfile, type UserRole } from '../types/exam';
+import type { UserProfile, UserRole } from '../types/exam';
 
 interface AuthScreenProps {
   pendingTestTitle?: string | null;
   initialPendingEmail?: string | null;
+  demoModeAvailable?: boolean;
   onAuthenticated: (profile: UserProfile, isDemoMode: boolean) => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   pendingTestTitle,
   initialPendingEmail = null,
+  demoModeAvailable = false,
   onAuthenticated,
 }) => {
-  const [demoMode, setDemoMode] = useState<boolean>(!isFirebaseConfigured);
+  const canUseDemo = Boolean(demoModeAvailable && !import.meta.env.PROD);
+  const [demoMode, setDemoMode] = useState<boolean>(
+    () => canUseDemo && !isFirebaseConfigured
+  );
+  const [demoSecret, setDemoSecret] = useState('');
   const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signin');
   const [role, setRole] = useState<UserRole>(
     pendingTestTitle ? 'teacher' : 'student'
@@ -41,12 +47,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       : null
   );
 
-  const handleDemoQuickStart = async (selectedRole: UserRole | 'admin') => {
+  const effectiveDemoMode = canUseDemo && demoMode;
+
+  const handleDemoQuickStart = async (selectedRole: UserRole) => {
     setError(null);
     setPendingNotice(null);
+    if (!demoSecret.trim()) {
+      setError('Demo access code required.');
+      return;
+    }
     setLoading(true);
     try {
-      const profile = await signInDemoAccount(selectedRole);
+      const profile = await signInDemoAccount(
+        selectedRole,
+        demoSecret.trim()
+      );
       onAuthenticated(profile, true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
@@ -63,21 +78,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setError('Email and password required.');
       return;
     }
+    if (effectiveDemoMode && !demoSecret.trim()) {
+      setError('Demo access code required.');
+      return;
+    }
 
     setLoading(true);
     try {
-      if (demoMode) {
+      if (effectiveDemoMode) {
         const profile = await demoSignUpOrSignInEmail(
           email,
           password,
           role,
+          demoSecret.trim(),
           displayName,
           authTab === 'signup'
         );
         onAuthenticated(profile, true);
       } else {
         if (!isFirebaseConfigured) {
-          throw new Error('Firebase not configured. Enable Demo Mode.');
+          throw new Error('Firebase not configured.');
         }
         const profile =
           authTab === 'signup'
@@ -100,12 +120,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleGoogleSignIn = async () => {
     setError(null);
     setPendingNotice(null);
-    if (demoMode) {
+    if (effectiveDemoMode) {
       await handleDemoQuickStart(role);
       return;
     }
     if (!isFirebaseConfigured) {
-      setError('Firebase not configured. Enable Demo Mode.');
+      setError('Firebase not configured.');
       return;
     }
     setLoading(true);
@@ -127,21 +147,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     <div className="min-h-screen bg-[#DEDBD2] flex flex-col">
       <header className="bg-[#4A5759] text-white px-6 h-16 flex items-center justify-between">
         <span className="text-xl font-bold tracking-tight">Web-tutor</span>
-        <button
-          type="button"
-          onClick={() => {
-            setDemoMode((v) => !v);
-            setError(null);
-            setPendingNotice(null);
-          }}
-          className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-            demoMode
-              ? 'bg-[#B0C4B1] text-[#4A5759] border-[#B0C4B1]'
-              : 'bg-transparent text-[#F7E1D7] border-[#DEDBD2]/60 hover:border-white'
-          }`}
-        >
-          Demo Mode: {demoMode ? 'ON' : 'OFF'}
-        </button>
+        {canUseDemo ? (
+          <button
+            type="button"
+            onClick={() => {
+              setDemoMode((v) => !v);
+              setError(null);
+              setPendingNotice(null);
+            }}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+              effectiveDemoMode
+                ? 'bg-[#B0C4B1] text-[#4A5759] border-[#B0C4B1]'
+                : 'bg-transparent text-[#F7E1D7] border-[#DEDBD2]/60 hover:border-white'
+            }`}
+          >
+            Demo Mode: {effectiveDemoMode ? 'ON' : 'OFF'}
+          </button>
+        ) : null}
       </header>
 
       <main className="flex-1 flex items-center justify-center px-6 py-12">
@@ -165,8 +187,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
               <p className="text-xs leading-relaxed">
                 {pendingNotice.justCreated
-                  ? `Request sent to ${ADMIN_EMAIL} for ${pendingNotice.email}.`
-                  : `Awaiting approval from ${ADMIN_EMAIL} for ${pendingNotice.email}.`}
+                  ? `Request sent to an administrator for ${pendingNotice.email}.`
+                  : `Awaiting administrator approval for ${pendingNotice.email}.`}
               </p>
             </div>
           ) : null}
@@ -178,7 +200,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   {authTab === 'signin' ? 'Web-tutor Sign In' : 'Create Account'}
                 </h1>
                 <p className="text-xs text-[#4A5759]/75 mt-0.5">
-                  {demoMode ? 'Local Demo · JWT' : 'Firebase · JWT'}
+                  {effectiveDemoMode ? 'Local Demo · JWT' : 'Firebase · JWT'}
                 </p>
               </div>
               <div className="flex items-center gap-1 p-1 bg-[#DEDBD2] rounded-lg shrink-0">
@@ -213,35 +235,40 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             </div>
 
-            {demoMode ? (
-              <div className="grid grid-cols-3 gap-2 pb-4 border-b border-[#DEDBD2]">
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void handleDemoQuickStart('teacher')}
-                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <UserCheck className="w-3.5 h-3.5" />
-                  Teacher
-                </button>
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void handleDemoQuickStart('student')}
-                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <GraduationCap className="w-3.5 h-3.5" />
-                  Student
-                </button>
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void handleDemoQuickStart('admin')}
-                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#4A5759] bg-[#F7E1D7] hover:bg-[#EDAFB8]/60 border border-[#DEDBD2] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Admin
-                </button>
+            {effectiveDemoMode ? (
+              <div className="space-y-3 pb-4 border-b border-[#DEDBD2]">
+                <div>
+                  <label className="block text-xs font-semibold text-[#4A5759] mb-1">
+                    Demo Access Code
+                  </label>
+                  <input
+                    type="password"
+                    value={demoSecret}
+                    onChange={(e) => setDemoSecret(e.target.value)}
+                    placeholder="Enter access code"
+                    className="w-full px-3.5 py-2 text-sm text-[#4A5759] bg-white border border-[#DEDBD2] rounded-lg placeholder:text-[#4A5759]/50 focus:outline-none focus:ring-2 focus:ring-[#B0C4B1] focus:border-[#4A5759]"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleDemoQuickStart('teacher')}
+                    className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    Teacher
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleDemoQuickStart('student')}
+                    className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    Student
+                  </button>
+                </div>
               </div>
             ) : null}
 
@@ -360,7 +387,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
                 />
               </svg>
-              <span>{demoMode ? 'Demo Quick Enter' : 'Google Sign In'}</span>
+              <span>{effectiveDemoMode ? 'Demo Quick Enter' : 'Google Sign In'}</span>
             </button>
           </div>
         </div>

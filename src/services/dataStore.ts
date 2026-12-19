@@ -33,14 +33,13 @@ import {
   isFirebaseConfigured,
   OperationType,
 } from '../firebaseConfig';
-import {
-  ADMIN_EMAIL,
-  type AppNotification,
-  type ExamTest,
-  type Submission,
-  type TeacherAccountRecord,
-  type UserProfile,
-  type UserRole,
+import type {
+  AppNotification,
+  ExamTest,
+  Submission,
+  TeacherAccountRecord,
+  UserProfile,
+  UserRole,
 } from '../types/exam';
 import {
   apiFetch,
@@ -73,8 +72,8 @@ export class PendingTeacherVerificationError extends Error {
   constructor(email: string, justCreated = false) {
     super(
       justCreated
-        ? `Account created. Verification notice sent to ${ADMIN_EMAIL}.`
-        : `Pending verification by ${ADMIN_EMAIL}.`
+        ? 'Account created. Verification notice sent to an administrator.'
+        : 'Pending verification by an administrator.'
     );
     this.name = 'PendingTeacherVerificationError';
     this.email = email;
@@ -82,13 +81,8 @@ export class PendingTeacherVerificationError extends Error {
   }
 }
 
-export function isAdminEmail(email?: string | null): boolean {
-  return (email || '').trim().toLowerCase() === ADMIN_EMAIL;
-}
-
 export function isAdminUser(user?: UserProfile | null): boolean {
-  if (!user) return false;
-  return Boolean(user.isAdmin || isAdminEmail(user.email));
+  return Boolean(user?.isAdmin);
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -163,7 +157,7 @@ export async function ensureDemoSeeded(): Promise<void> {
         verified: true,
         createdAt: '2026-12-05T09:00:00.000Z',
         verifiedAt: '2026-12-05T09:00:00.000Z',
-        verifiedBy: ADMIN_EMAIL,
+        verifiedBy: 'Administrator',
       },
     ]);
   }
@@ -171,8 +165,6 @@ export async function ensureDemoSeeded(): Promise<void> {
 }
 
 async function notifyTeacherRequestOnServer(params: {
-  uid: string;
-  email: string;
   displayName: string;
   idToken?: string;
 }): Promise<AppNotification | null> {
@@ -181,11 +173,8 @@ async function notifyTeacherRequestOnServer(params: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        uid: params.uid,
-        email: params.email,
         displayName: params.displayName,
         idToken: params.idToken,
-        projectId: params.idToken ? firebaseConfig.projectId : undefined,
       }),
     });
     if (!resp.ok) return null;
@@ -220,25 +209,18 @@ function pushDemoNotification(notif: AppNotification): void {
 }
 
 export async function signInDemoAccount(
-  roleOrAdmin: UserRole | 'admin',
+  role: UserRole,
+  demoSecret: string,
   customName?: string,
   customEmail?: string
 ): Promise<UserProfile> {
-  const isAdmin = roleOrAdmin === 'admin';
-  const role: UserRole = isAdmin ? 'teacher' : roleOrAdmin;
-  const uid = isAdmin
-    ? 'demo-admin-01'
-    : role === 'teacher'
-      ? 'demo-teacher-01'
-      : 'demo-student-02';
-  const email = isAdmin
-    ? ADMIN_EMAIL
-    : role === 'teacher'
+  const uid = role === 'teacher' ? 'demo-teacher-01' : 'demo-student-02';
+  const email =
+    role === 'teacher'
       ? customEmail || 'eleanor.vance@web-tutor.demo'
       : customEmail || 'alex.rivera@student.demo';
-  const displayName = isAdmin
-    ? 'Hoang Mai Tuan Hiep (Admin)'
-    : role === 'teacher'
+  const displayName =
+    role === 'teacher'
       ? customName || 'Dr. Eleanor Vance'
       : customName || 'Alex Rivera';
 
@@ -247,31 +229,32 @@ export async function signInDemoAccount(
     email,
     displayName,
     role,
+    demoSecret,
   });
-  return { ...profile, isAdmin };
+  return { ...profile, isAdmin: false };
 }
 
 export async function demoSignUpOrSignInEmail(
   email: string,
   _password: string,
   role: UserRole,
+  demoSecret: string,
   displayName?: string,
   isSignUp = false
 ): Promise<UserProfile> {
   const users = readJson<Record<string, UserProfile>>(LS_USERS_KEY, {});
   const normalized = email.trim().toLowerCase();
-  const isAdmin = isAdminEmail(normalized);
   const existing = users[normalized];
 
   if (!isSignUp && existing) {
-    const resolvedRole: UserRole = isAdmin ? 'teacher' : existing.role;
     try {
       const sessionUser = await issueDemoJwtSession({
         uid: existing.uid,
         email: existing.email,
         displayName: existing.displayName,
-        role: resolvedRole,
+        role: existing.role,
         isSignUp: false,
+        demoSecret,
       });
       users[normalized] = sessionUser;
       writeJson(LS_USERS_KEY, users);
@@ -284,7 +267,7 @@ export async function demoSignUpOrSignInEmail(
     }
   }
 
-  const finalRole: UserRole = isAdmin ? 'teacher' : role;
+  const finalRole: UserRole = role;
   const finalName =
     displayName?.trim() ||
     existing?.displayName ||
@@ -292,7 +275,7 @@ export async function demoSignUpOrSignInEmail(
   const uid = existing?.uid || `demo-${finalRole}-${Date.now()}`;
   const now = new Date().toISOString();
 
-  if (finalRole === 'teacher' && !isAdmin) {
+  if (finalRole === 'teacher') {
     const unverifiedProfile: UserProfile = {
       uid,
       email: normalized,
@@ -314,15 +297,28 @@ export async function demoSignUpOrSignInEmail(
       updatedAt: now,
     });
 
+    try {
+      await issueDemoJwtSession({
+        uid,
+        email: normalized,
+        displayName: finalName,
+        role: 'teacher',
+        isSignUp: true,
+        demoSecret,
+      });
+    } catch (err) {
+      if (!(err as { pendingVerification?: boolean }).pendingVerification) {
+        throw err;
+      }
+    }
+
     const serverNotif = await notifyTeacherRequestOnServer({
-      uid,
-      email: normalized,
       displayName: finalName,
     });
     pushDemoNotification(
       serverNotif || {
         id: `notif-req-${uid}-${Date.now()}`,
-        recipientEmail: ADMIN_EMAIL,
+        recipientEmail: 'admin',
         type: 'teacher_verification_request',
         title: 'Teacher Account Request',
         message: `${finalName} (${normalized}) requested a Teacher account.`,
@@ -344,6 +340,7 @@ export async function demoSignUpOrSignInEmail(
     displayName: finalName,
     role: finalRole,
     isSignUp,
+    demoSecret,
   });
   users[normalized] = sessionUser;
   writeJson(LS_USERS_KEY, users);
@@ -391,7 +388,7 @@ async function ensureTeacherRecordsAndRequest(params: {
         if (!notifSnap.exists()) {
           await setDoc(notifRef, {
             id: notifId,
-            recipientEmail: ADMIN_EMAIL,
+            recipientEmail: 'admin',
             type: 'teacher_verification_request',
             title: 'Teacher Account Request',
             message: `${params.displayName} (${params.email}) requested a Teacher account.`,
@@ -416,8 +413,6 @@ async function ensureTeacherRecordsAndRequest(params: {
   }
   if (!params.verified) {
     await notifyTeacherRequestOnServer({
-      uid: params.uid,
-      email: params.email,
       displayName: params.displayName,
       idToken: params.idToken,
     });
@@ -433,19 +428,6 @@ export async function signInWithFirebaseEmail(
   }
   const cred = await signInWithEmailAndPassword(auth, email, password);
   const userEmail = (cred.user.email || email).trim().toLowerCase();
-  const isAdmin = isAdminEmail(userEmail);
-
-  if (isAdmin && !cred.user.emailVerified) {
-    try {
-      await sendEmailVerification(cred.user);
-    } catch {
-      // Ignore rate-limit errors
-    }
-    await signOut(auth);
-    throw new Error(
-      `Admin email (${ADMIN_EMAIL}) must be verified. Check inbox or use Google Sign-In.`
-    );
-  }
 
   const userRef = doc(db, 'users', cred.user.uid);
   let profile: UserProfile | null = null;
@@ -464,8 +446,8 @@ export async function signInWithFirebaseEmail(
       uid: cred.user.uid,
       email: userEmail,
       displayName: cred.user.displayName || userEmail.split('@')[0],
-      role: isAdmin ? 'teacher' : 'student',
-      verified: true,
+      role: 'student',
+      verified: cred.user.emailVerified === true,
       createdAt: now,
     };
     try {
@@ -477,28 +459,27 @@ export async function signInWithFirebaseEmail(
 
   const idToken = await cred.user.getIdToken();
 
-  if (!isAdmin && profile.role === 'teacher' && profile.verified !== true) {
-    try {
-      await ensureTeacherRecordsAndRequest({
-        uid: profile.uid,
-        email: profile.email,
-        displayName: profile.displayName,
-        createdAt: profile.createdAt,
-        idToken,
-        verified: false,
-      });
-    } catch {
-      // Best-effort notification sync
+  try {
+    return await issueFirebaseJwtSession({ idToken });
+  } catch (err) {
+    if ((err as { pendingVerification?: boolean }).pendingVerification) {
+      try {
+        await ensureTeacherRecordsAndRequest({
+          uid: profile.uid,
+          email: profile.email,
+          displayName: profile.displayName,
+          createdAt: profile.createdAt,
+          idToken,
+          verified: false,
+        });
+      } catch {
+        // Best-effort notification sync
+      }
+      await signOut(auth);
+      throw new PendingTeacherVerificationError(profile.email, false);
     }
-    await signOut(auth);
-    throw new PendingTeacherVerificationError(profile.email, false);
+    throw err;
   }
-
-  return issueFirebaseJwtSession({
-    idToken,
-    projectId: firebaseConfig.projectId,
-    databaseId: firebaseConfig.firestoreDatabaseId,
-  });
 }
 
 export async function signUpWithFirebaseEmail(
@@ -515,9 +496,9 @@ export async function signUpWithFirebaseEmail(
     await updateProfile(cred.user, { displayName });
   }
   const finalEmail = (cred.user.email || email).trim().toLowerCase();
-  const isAdmin = isAdminEmail(finalEmail);
-  const finalRole: UserRole = isAdmin ? 'teacher' : role;
-  const verified = finalRole === 'student' || isAdmin;
+  const finalRole: UserRole = role;
+  const verified =
+    finalRole === 'student' ? cred.user.emailVerified === true : false;
   const now = new Date().toISOString();
 
   const profile: UserProfile = {
@@ -565,32 +546,21 @@ export async function signUpWithFirebaseEmail(
       displayName: profile.displayName,
       createdAt: now,
       idToken,
-      verified,
+      verified: false,
     });
-  }
-
-  if (finalRole === 'teacher' && !verified) {
     await signOut(auth);
     throw new PendingTeacherVerificationError(finalEmail, true);
   }
 
-  if (isAdmin && !cred.user.emailVerified) {
+  if (!cred.user.emailVerified) {
     try {
       await sendEmailVerification(cred.user);
     } catch {
-      // Best-effort
+      // Best-effort email verification
     }
-    await signOut(auth);
-    throw new Error(
-      `Verification email sent to ${ADMIN_EMAIL}. Verify email or use Google Sign-In.`
-    );
   }
 
-  return issueFirebaseJwtSession({
-    idToken,
-    projectId: firebaseConfig.projectId,
-    databaseId: firebaseConfig.firestoreDatabaseId,
-  });
+  return issueFirebaseJwtSession({ idToken });
 }
 
 export async function signInWithFirebaseGoogle(
@@ -602,7 +572,6 @@ export async function signInWithFirebaseGoogle(
   const cred = await signInWithPopup(auth, googleProvider);
   const userRef = doc(db, 'users', cred.user.uid);
   const userEmail = (cred.user.email || '').trim().toLowerCase();
-  const isAdmin = isAdminEmail(userEmail) && cred.user.emailVerified;
 
   let profile: UserProfile | null = null;
   let isNew = false;
@@ -621,8 +590,9 @@ export async function signInWithFirebaseGoogle(
   if (!profile) {
     isNew = true;
     const now = new Date().toISOString();
-    const finalRole: UserRole = isAdmin ? 'teacher' : defaultRole;
-    const verified = finalRole === 'student' || isAdmin;
+    const finalRole: UserRole = defaultRole;
+    const verified =
+      finalRole === 'student' ? cred.user.emailVerified === true : false;
     profile = {
       uid: cred.user.uid,
       email: userEmail,
@@ -669,35 +639,34 @@ export async function signInWithFirebaseGoogle(
         displayName: profile.displayName,
         createdAt: now,
         idToken,
-        verified,
+        verified: false,
       });
     }
   }
 
-  if (!isAdmin && profile.role === 'teacher' && profile.verified !== true) {
-    if (!isNew) {
-      try {
-        await ensureTeacherRecordsAndRequest({
-          uid: profile.uid,
-          email: profile.email,
-          displayName: profile.displayName,
-          createdAt: profile.createdAt,
-          idToken,
-          verified: false,
-        });
-      } catch {
-        // Ignore if already sent
+  try {
+    return await issueFirebaseJwtSession({ idToken });
+  } catch (err) {
+    if ((err as { pendingVerification?: boolean }).pendingVerification) {
+      if (!isNew) {
+        try {
+          await ensureTeacherRecordsAndRequest({
+            uid: profile.uid,
+            email: profile.email,
+            displayName: profile.displayName,
+            createdAt: profile.createdAt,
+            idToken,
+            verified: false,
+          });
+        } catch {
+          // Ignore if already sent
+        }
       }
+      await signOut(auth);
+      throw new PendingTeacherVerificationError(profile.email, isNew);
     }
-    await signOut(auth);
-    throw new PendingTeacherVerificationError(profile.email, isNew);
+    throw err;
   }
-
-  return issueFirebaseJwtSession({
-    idToken,
-    projectId: firebaseConfig.projectId,
-    databaseId: firebaseConfig.firestoreDatabaseId,
-  });
 }
 
 export async function signOutUser(isDemo: boolean): Promise<void> {
@@ -722,35 +691,14 @@ export function subscribeFirebaseAuth(
       return;
     }
     try {
-      const snap = await getDoc(doc(db!, 'users', fbUser.uid));
-      const profile: UserProfile = snap.exists()
-        ? (snap.data() as UserProfile)
-        : {
-            uid: fbUser.uid,
-            email: fbUser.email || '',
-            displayName: fbUser.displayName || 'Web-tutor User',
-            role: 'student',
-            verified: true,
-            createdAt: new Date().toISOString(),
-          };
-      const isAdmin =
-        isAdminEmail(profile.email || fbUser.email) && fbUser.emailVerified;
-
-      if (!isAdmin && profile.role === 'teacher' && profile.verified !== true) {
-        await signOut(auth!);
-        onPendingTeacher?.(profile.email);
-        cb(null);
-        return;
-      }
-
       const idToken = await fbUser.getIdToken();
-      const jwtUser = await issueFirebaseJwtSession({
-        idToken,
-        projectId: firebaseConfig.projectId,
-        databaseId: firebaseConfig.firestoreDatabaseId,
-      });
+      const jwtUser = await issueFirebaseJwtSession({ idToken });
       cb(jwtUser);
-    } catch {
+    } catch (err) {
+      if ((err as { pendingVerification?: boolean }).pendingVerification) {
+        await signOut(auth!);
+        onPendingTeacher?.(fbUser.email || '');
+      }
       cb(null);
     }
   });
@@ -1435,7 +1383,7 @@ export async function setTeacherAccountVerified(
     verified,
     updatedAt: now,
     verifiedAt: verified ? now : undefined,
-    verifiedBy: verified ? ADMIN_EMAIL : undefined,
+    verifiedBy: verified ? 'Administrator' : undefined,
   };
 
   if (!useDemoMode && isFirebaseConfigured && db) {
@@ -1463,8 +1411,8 @@ export async function setTeacherAccountVerified(
         type: verified ? 'teacher_verified' : 'teacher_rejected',
         title: verified ? 'Teacher Account Verified' : 'Verification Pending',
         message: verified
-          ? `Your Web-tutor teacher account was verified by ${ADMIN_EMAIL}.`
-          : `Teacher access is currently unverified (${ADMIN_EMAIL}).`,
+          ? 'Your Web-tutor teacher account was verified by an administrator.'
+          : 'Teacher access is currently awaiting administrator verification.',
         targetUserId: teacher.uid,
         targetUserName: teacher.displayName,
         targetUserEmail: teacher.email,
@@ -1524,8 +1472,8 @@ export async function setTeacherAccountVerified(
     type: verified ? 'teacher_verified' : 'teacher_rejected',
     title: verified ? 'Teacher Account Verified' : 'Verification Pending',
     message: verified
-      ? `Your Web-tutor teacher account was verified by ${ADMIN_EMAIL}.`
-      : `Teacher access is currently unverified (${ADMIN_EMAIL}).`,
+      ? 'Your Web-tutor teacher account was verified by an administrator.'
+      : 'Teacher access is currently awaiting administrator verification.',
     targetUserId: teacher.uid,
     targetUserName: teacher.displayName,
     targetUserEmail: teacher.email,
@@ -1649,13 +1597,13 @@ export async function listNotifications(
     if (isAdmin) {
       const indexedQuery = query(
         collection(db, 'notifications'),
-        where('recipientEmail', '==', ADMIN_EMAIL),
+        where('recipientEmail', '==', 'admin'),
         orderBy('createdAt', 'desc'),
         limit(50)
       );
       const fallbackQuery = query(
         collection(db, 'notifications'),
-        where('recipientEmail', '==', ADMIN_EMAIL),
+        where('recipientEmail', '==', 'admin'),
         limit(50)
       );
       const firestoreNotifs = await runIndexedQueryWithFallback<AppNotification>(
@@ -1710,7 +1658,7 @@ export async function listNotifications(
   const byId = new Map<string, AppNotification>();
   for (const n of localNotifs) {
     const match = isAdmin
-      ? n.recipientEmail.toLowerCase() === ADMIN_EMAIL
+      ? n.recipientEmail.toLowerCase() === 'admin'
       : n.recipientUid === user.uid ||
         n.recipientEmail.toLowerCase() === user.email.toLowerCase();
     if (match) byId.set(n.id, n);
@@ -1790,7 +1738,7 @@ export function subscribeTeacherRealtime(params: {
     const adminNotifsQuery = isAdmin
       ? query(
           collection(db, 'notifications'),
-          where('recipientEmail', '==', ADMIN_EMAIL),
+          where('recipientEmail', '==', 'admin'),
           limit(50)
         )
       : null;
@@ -1886,7 +1834,7 @@ export function subscribeTeacherRealtime(params: {
       .filter((n) =>
         isAdmin
           ? n.recipientUid === user.uid ||
-            n.recipientEmail.toLowerCase() === ADMIN_EMAIL
+            n.recipientEmail.toLowerCase() === 'admin'
           : n.recipientUid === user.uid ||
             n.recipientEmail.toLowerCase() === user.email.toLowerCase()
       )

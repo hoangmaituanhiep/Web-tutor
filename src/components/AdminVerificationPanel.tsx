@@ -12,7 +12,7 @@ import {
   listTeacherAccounts,
   setTeacherAccountVerified,
 } from '../services/dataStore';
-import { ADMIN_EMAIL, type TeacherAccountRecord } from '../types/exam';
+import type { TeacherAccountRecord } from '../types/exam';
 
 interface AdminVerificationPanelProps {
   useDemoMode: boolean;
@@ -109,7 +109,7 @@ export const AdminVerificationPanel: React.FC<AdminVerificationPanelProps> = ({
               Teacher Accounts
             </h1>
             <p className="text-xs text-[#4A5759]/75">
-              Admin: {ADMIN_EMAIL}
+              Administrator Access
             </p>
           </div>
         </div>
