@@ -1,6 +1,8 @@
+import { upload as vercelBlobUpload } from '@vercel/blob/client';
 import { deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../firebaseConfig';
 import type { DiagramImage, ExamTest, MediaAssetDoc } from '../types/exam';
+import { apiFetch, ensureCsrfToken, getSessionToken } from './apiClient';
 
 const DB_NAME = 'examflow_media_db';
 const STORE_NAME = 'media_blobs';
@@ -534,10 +536,58 @@ export interface UploadedMediaResult {
   url?: string;
   indexedDbKey?: string;
   mediaAssetId?: string;
-  sourceType: 'firestore' | 'local';
+  sourceType: 'firestore' | 'blob' | 'url' | 'local';
   mimeType?: string;
   sizeBytes?: number;
   warning?: string;
+}
+
+export function isVercelBlobUrl(rawUrl?: string): boolean {
+  if (!rawUrl || !rawUrl.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.endsWith('.public.blob.vercel-storage.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function buildSafeAudioPathname(file: File | Blob, mediaKey: string): string {
+  const safeKey =
+    mediaKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60) ||
+    `audio-${Date.now()}`;
+  const rawName = file instanceof File ? file.name : 'track.mp3';
+  const dotIdx = rawName.lastIndexOf('.');
+  const rawExt = dotIdx >= 0 ? rawName.slice(dotIdx + 1).toLowerCase() : 'mp3';
+  const safeExt = /^[a-z0-9]{2,5}$/.test(rawExt) ? rawExt : 'mp3';
+  const baseName = (dotIdx >= 0 ? rawName.slice(0, dotIdx) : rawName)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const filePart = baseName
+    ? `${safeKey}-${baseName}.${safeExt}`
+    : `${safeKey}.${safeExt}`;
+  return `audio/${filePart}`.slice(0, 150);
+}
+
+export async function deleteBlobAudioUrls(urls: string[]): Promise<void> {
+  const validUrls = Array.from(
+    new Set(urls.filter((u): u is string => isVercelBlobUrl(u)))
+  ).slice(0, 30);
+  if (validUrls.length === 0) return;
+  try {
+    await apiFetch('/api/media/audio', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: validUrls }),
+    });
+  } catch (err) {
+    console.warn('[MediaStore] Blob audio cleanup failed:', err);
+  }
 }
 
 export async function uploadExamMedia(
@@ -606,14 +656,76 @@ export async function uploadExamMedia(
     };
   }
 
-  // Non-image media (audio tracks) stored in IndexedDB without paid bucket calls
+  // Non-image media (audio tracks): always cache locally in IndexedDB,
+  // and upload directly to Vercel Blob when authenticated outside Demo Mode.
   const localUrl = await saveMediaToIndexedDb(mediaKey, file);
+  const mimeType = file.type || 'audio/mpeg';
+  const sizeBytes = Math.round(file.size);
+
+  if (!useDemoMode) {
+    try {
+      const statusResp = await apiFetch('/api/media/audio/status', {
+        method: 'GET',
+      });
+      if (statusResp.ok) {
+        const statusData = (await statusResp.json()) as {
+          vercelBlobConfigured?: boolean;
+        };
+        if (statusData.vercelBlobConfigured) {
+          const headers: Record<string, string> = {};
+          const csrfToken = await ensureCsrfToken();
+          if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+          const jwtToken = getSessionToken();
+          if (jwtToken) headers.Authorization = `Bearer ${jwtToken}`;
+
+          const pathname = buildSafeAudioPathname(file, mediaKey);
+          const blob = await vercelBlobUpload(pathname, file, {
+            access: 'public',
+            handleUploadUrl: '/api/media/audio/upload',
+            contentType: mimeType,
+            headers,
+          });
+          return {
+            url: blob.url,
+            indexedDbKey: mediaKey,
+            sourceType: 'blob',
+            mimeType,
+            sizeBytes,
+          };
+        }
+      }
+      return {
+        url: localUrl,
+        indexedDbKey: mediaKey,
+        sourceType: 'local',
+        mimeType,
+        sizeBytes,
+        warning:
+          'Cloud audio not configured (saved in this browser only). Add BLOB_READ_WRITE_TOKEN to Vercel/Secrets.',
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Cloud audio upload failed.';
+      if (msg.toLowerCase().includes('not configured')) {
+        return {
+          url: localUrl,
+          indexedDbKey: mediaKey,
+          sourceType: 'local',
+          mimeType,
+          sizeBytes,
+          warning:
+            'Cloud audio not configured (saved in this browser only). Add BLOB_READ_WRITE_TOKEN to Vercel/Secrets.',
+        };
+      }
+      throw new Error(`Audio upload failed: ${msg}`);
+    }
+  }
+
   return {
     url: localUrl,
     indexedDbKey: mediaKey,
     sourceType: 'local',
-    mimeType: file.type || 'audio/mpeg',
-    sizeBytes: Math.round(file.size),
+    mimeType,
+    sizeBytes,
   };
 }
 

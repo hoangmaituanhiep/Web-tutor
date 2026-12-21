@@ -12,12 +12,14 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { apiFetch } from '../services/apiClient';
 import {
   fileToBase64,
   formatByteSize,
   getMediaBlobFromIndexedDb,
+  isVercelBlobUrl,
   resolveMediaUrl,
   uploadExamMedia,
   validateAndBuildUrlDiagramImage,
@@ -91,6 +93,7 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
   const [audioHelperLoading, setAudioHelperLoading] = useState<string | null>(
     null
   );
+  const [replacingTrackId, setReplacingTrackId] = useState<string | null>(null);
   const [suggestedTimestamps, setSuggestedTimestamps] = useState<
     Array<{ label: string; startTimeSeconds: number; summary: string }>
   >([]);
@@ -262,24 +265,82 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
   const handleAddAudioFile = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setError(null);
+    setMediaNotice(null);
     try {
       const added: AudioTrack[] = [];
+      let warningMsg: string | undefined;
       for (const file of Array.from(files)) {
         const key = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const stored = await uploadExamMedia(file, 'audio', key, useDemoMode);
+        if (stored.warning) warningMsg = stored.warning;
         added.push({
           id: key,
           label: file.name.replace(/\.(mp3|wav|m4a)$/i, ''),
           url: stored.url,
           indexedDbKey: stored.indexedDbKey,
+          sourceType:
+            stored.sourceType === 'blob' || stored.sourceType === 'url'
+              ? stored.sourceType
+              : 'local',
+          sizeBytes: stored.sizeBytes,
           fileName: file.name,
-          mimeType: file.type || 'audio/mpeg',
+          mimeType: stored.mimeType || file.type || 'audio/mpeg',
         });
       }
+      if (warningMsg) setMediaNotice(warningMsg);
       updateDraft({ audioTracks: [...draft.audioTracks, ...added] });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Audio upload failed.');
     }
+  };
+
+  const handleReplaceAudioFile = async (
+    trackId: string,
+    files: FileList | null
+  ) => {
+    const file = files?.[0];
+    if (!file) return;
+    setReplacingTrackId(trackId);
+    setError(null);
+    setMediaNotice(null);
+    try {
+      const key = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const stored = await uploadExamMedia(file, 'audio', key, useDemoMode);
+      if (stored.warning) setMediaNotice(stored.warning);
+      setDraft((prev) => ({
+        ...prev,
+        audioTracks: prev.audioTracks.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                url: stored.url,
+                indexedDbKey: stored.indexedDbKey,
+                sourceType:
+                  stored.sourceType === 'blob' || stored.sourceType === 'url'
+                    ? stored.sourceType
+                    : 'local',
+                sizeBytes: stored.sizeBytes,
+                fileName: file.name,
+                mimeType: stored.mimeType || file.type || 'audio/mpeg',
+              }
+            : t
+        ),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Audio replace failed.');
+    } finally {
+      setReplacingTrackId(null);
+    }
+  };
+
+  const handleRemoveAudioTrack = (trackId: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      audioTracks: prev.audioTracks.filter((t) => t.id !== trackId),
+      sections: prev.sections.map((sec) =>
+        sec.audioTrackId === trackId ? { ...sec, audioTrackId: undefined } : sec
+      ),
+    }));
   };
 
   const handleAddImageFile = async (
@@ -302,7 +363,10 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
           url: stored.url,
           indexedDbKey: stored.indexedDbKey,
           mediaAssetId: stored.mediaAssetId,
-          sourceType: stored.sourceType,
+          sourceType:
+            stored.sourceType === 'firestore' || stored.sourceType === 'url'
+              ? stored.sourceType
+              : 'local',
           sizeBytes: stored.sizeBytes,
           fileName: file.name,
           mimeType: stored.mimeType || file.type || 'image/png',
@@ -821,6 +885,17 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                   <span className="text-xs text-[#4A5759]/75 truncate">
                     {track.fileName}
                   </span>
+                  <span
+                    className={`px-1.5 py-0.5 text-[10px] font-semibold text-[#4A5759] rounded shrink-0 ${
+                      track.sourceType === 'blob' || isVercelBlobUrl(track.url)
+                        ? 'bg-[#B0C4B1]'
+                        : 'bg-[#EDAFB8]'
+                    }`}
+                  >
+                    {track.sourceType === 'blob' || isVercelBlobUrl(track.url)
+                      ? 'Cloud'
+                      : 'Local'}
+                  </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -849,6 +924,32 @@ export const TeacherExamEditor: React.FC<TeacherExamEditorProps> = ({
                       <Sparkles className="w-3.5 h-3.5" />
                     )}
                     Timestamps
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer">
+                    {replacingTrackId === track.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    Replace
+                    <input
+                      type="file"
+                      disabled={replacingTrackId !== null}
+                      accept=".mp3,.wav,.m4a,audio/*"
+                      onChange={(e) => {
+                        void handleReplaceAudioFile(track.id, e.target.files);
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveAudioTrack(track.id)}
+                    className="p-1.5 text-[#4A5759] hover:bg-[#EDAFB8] rounded-lg cursor-pointer"
+                    aria-label="Remove audio track"
+                  >
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>

@@ -162,6 +162,8 @@ export interface AudioTrack {
   label: string;
   url?: string;
   indexedDbKey?: string;
+  sourceType?: 'blob' | 'url' | 'local';
+  sizeBytes?: number;
   fileName: string;
   mimeType: string;
   durationSeconds?: number;

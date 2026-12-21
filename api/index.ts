@@ -5,6 +5,10 @@ import express, {
   type Response,
 } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { del } from '@vercel/blob';
+import { handleUpload, type HandleUploadBody } from '@vercel/blob/client';
+
+const BLOB_MAX_AUDIO_BYTES = 50 * 1024 * 1024; // 50 MB per audio track
 
 const SERVER_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const SERVER_FIREBASE_PROJECT_ID = (
@@ -1799,6 +1803,112 @@ export function createApiApp(): express.Express {
               ? err.message
               : 'Failed to delete pending teacher account.',
         });
+      }
+    }
+  );
+
+  app.get('/api/media/audio/status', (_req: Request, res: Response) => {
+    res.json({
+      vercelBlobConfigured: Boolean(
+        process.env.BLOB_READ_WRITE_TOKEN?.trim()
+      ),
+    });
+  });
+
+  app.post(
+    '/api/media/audio/upload',
+    requireCsrfForMutation,
+    requireVerifiedTeacherOrAdmin,
+    async (req: Request, res: Response) => {
+      const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+      if (!token) {
+        res.status(503).json({
+          error: 'Vercel Blob is not configured.',
+          code: 'blob_not_configured',
+        });
+        return;
+      }
+
+      const body = req.body as HandleUploadBody | undefined;
+      if (!body || body.type !== 'blob.generate-client-token') {
+        res.status(400).json({ error: 'Invalid upload request.' });
+        return;
+      }
+
+      try {
+        const jsonResponse = await handleUpload({
+          body,
+          request: req as unknown as globalThis.Request,
+          token,
+          onBeforeGenerateToken: async (pathname) => {
+            if (
+              typeof pathname !== 'string' ||
+              pathname.length > 160 ||
+              pathname.includes('..') ||
+              !/^audio\/[a-zA-Z0-9._-]+$/.test(pathname)
+            ) {
+              throw new Error('Invalid audio upload path.');
+            }
+            return {
+              allowedContentTypes: Array.from(ALLOWED_AUDIO_MIMES),
+              maximumSizeInBytes: BLOB_MAX_AUDIO_BYTES,
+              addRandomSuffix: true,
+              validUntil: Date.now() + 5 * 60 * 1000,
+            };
+          },
+        });
+        res.status(200).json(jsonResponse);
+      } catch (err) {
+        console.error('Error in POST /api/media/audio/upload:', err);
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed to prepare audio upload.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/media/audio',
+    requireCsrfForMutation,
+    requireVerifiedTeacherOrAdmin,
+    async (req: Request, res: Response) => {
+      const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+      if (!token) {
+        res.json({ ok: true, deleted: 0 });
+        return;
+      }
+
+      const body = req.body as { urls?: unknown };
+      const rawUrls = Array.isArray(body?.urls) ? body.urls.slice(0, 30) : [];
+      const validUrls = rawUrls.filter((item): item is string => {
+        if (typeof item !== 'string') return false;
+        try {
+          const parsed = new URL(item);
+          return (
+            parsed.protocol === 'https:' &&
+            !parsed.username &&
+            !parsed.password &&
+            parsed.hostname.endsWith('.public.blob.vercel-storage.com')
+          );
+        } catch {
+          return false;
+        }
+      });
+
+      if (validUrls.length === 0) {
+        res.json({ ok: true, deleted: 0 });
+        return;
+      }
+
+      try {
+        await del(validUrls, { token });
+        res.json({ ok: true, deleted: validUrls.length });
+      } catch (err) {
+        console.warn('Error in DELETE /api/media/audio:', err);
+        res.status(500).json({ error: 'Failed to remove cloud audio.' });
       }
     }
   );

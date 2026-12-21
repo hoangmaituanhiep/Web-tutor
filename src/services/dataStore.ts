@@ -55,7 +55,9 @@ import {
 } from './demoSeed';
 import {
   clearUserMediaCache,
+  deleteBlobAudioUrls,
   deleteMediaAssetsByIds,
+  isVercelBlobUrl,
 } from './mediaStore';
 
 const LS_USERS_KEY = 'examflow_demo_users_v1';
@@ -714,6 +716,17 @@ function collectTestMediaAssetIds(test?: ExamTest | null): string[] {
   return Array.from(new Set(ids));
 }
 
+function collectTestBlobAudioUrls(test?: ExamTest | null): string[] {
+  if (!test) return [];
+  const urls: string[] = [];
+  for (const track of test.audioTracks || []) {
+    if (track.url && isVercelBlobUrl(track.url)) {
+      urls.push(track.url);
+    }
+  }
+  return Array.from(new Set(urls));
+}
+
 export async function saveExamTest(
   test: ExamTest,
   useDemoMode: boolean
@@ -723,15 +736,20 @@ export async function saveExamTest(
     updatedAt: new Date().toISOString(),
   });
   const nextAssetSet = new Set(collectTestMediaAssetIds(updated));
+  const nextBlobAudioSet = new Set(collectTestBlobAudioUrls(updated));
 
   if (!useDemoMode && isFirebaseConfigured && db) {
     let removedIds: string[] = [];
+    let removedBlobAudioUrls: string[] = [];
     try {
       const existingSnap = await getDoc(doc(db, 'tests', updated.id));
       if (existingSnap.exists()) {
         const existingTest = existingSnap.data() as ExamTest;
         removedIds = collectTestMediaAssetIds(existingTest).filter(
           (id) => !nextAssetSet.has(id)
+        );
+        removedBlobAudioUrls = collectTestBlobAudioUrls(existingTest).filter(
+          (url) => !nextBlobAudioSet.has(url)
         );
       }
     } catch {
@@ -742,6 +760,9 @@ export async function saveExamTest(
       await setDoc(doc(db, 'tests', updated.id), updated);
       if (removedIds.length > 0) {
         void deleteMediaAssetsByIds(removedIds, false);
+      }
+      if (removedBlobAudioUrls.length > 0) {
+        void deleteBlobAudioUrls(removedBlobAudioUrls);
       }
       return updated;
     } catch (err) {
@@ -771,14 +792,15 @@ export async function deleteExamTest(
   useDemoMode: boolean
 ): Promise<void> {
   let assetIdsToDelete: string[] = [];
+  let blobAudioUrlsToDelete: string[] = [];
 
   if (!useDemoMode && isFirebaseConfigured && db) {
     try {
       const testSnap = await getDoc(doc(db, 'tests', testId));
       if (testSnap.exists()) {
-        assetIdsToDelete = collectTestMediaAssetIds(
-          testSnap.data() as ExamTest
-        );
+        const existingTest = testSnap.data() as ExamTest;
+        assetIdsToDelete = collectTestMediaAssetIds(existingTest);
+        blobAudioUrlsToDelete = collectTestBlobAudioUrls(existingTest);
       }
     } catch {
       // Non-blocking media lookup
@@ -821,6 +843,9 @@ export async function deleteExamTest(
 
     if (assetIdsToDelete.length > 0) {
       void deleteMediaAssetsByIds(assetIdsToDelete, false);
+    }
+    if (blobAudioUrlsToDelete.length > 0) {
+      void deleteBlobAudioUrls(blobAudioUrlsToDelete);
     }
   }
 

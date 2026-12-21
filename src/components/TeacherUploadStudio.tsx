@@ -16,9 +16,11 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../services/apiClient';
 import {
+  deleteBlobAudioUrls,
   deleteMediaAssetsByIds,
   fileToBase64,
   formatByteSize,
+  isVercelBlobUrl,
   uploadExamMedia,
   validateAndBuildUrlDiagramImage,
 } from '../services/mediaStore';
@@ -141,20 +143,29 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
     if (!files || files.length === 0) return;
     setUploadingMedia(true);
     setError(null);
+    setMediaNotice(null);
     try {
       const added: AudioTrack[] = [];
+      let warningMsg: string | undefined;
       for (const file of Array.from(files)) {
         const key = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const stored = await uploadExamMedia(file, 'audio', key, useDemoMode);
+        if (stored.warning) warningMsg = stored.warning;
         added.push({
           id: key,
           label: file.name.replace(/\.(mp3|wav|m4a)$/i, ''),
           url: stored.url,
           indexedDbKey: stored.indexedDbKey,
+          sourceType:
+            stored.sourceType === 'blob' || stored.sourceType === 'url'
+              ? stored.sourceType
+              : 'local',
+          sizeBytes: stored.sizeBytes,
           fileName: file.name,
-          mimeType: file.type || 'audio/mpeg',
+          mimeType: stored.mimeType || file.type || 'audio/mpeg',
         });
       }
+      if (warningMsg) setMediaNotice(warningMsg);
       setAudioTracks((prev) => [...prev, ...added]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Audio upload failed.');
@@ -181,7 +192,10 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
           url: stored.url,
           indexedDbKey: stored.indexedDbKey,
           mediaAssetId: stored.mediaAssetId,
-          sourceType: stored.sourceType,
+          sourceType:
+            stored.sourceType === 'firestore' || stored.sourceType === 'url'
+              ? stored.sourceType
+              : 'local',
           sizeBytes: stored.sizeBytes,
           fileName: file.name,
           mimeType: stored.mimeType || file.type || 'image/png',
@@ -294,7 +308,10 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
         url: stored.url,
         indexedDbKey: stored.indexedDbKey,
         mediaAssetId: stored.mediaAssetId,
-        sourceType: stored.sourceType,
+        sourceType:
+          stored.sourceType === 'firestore' || stored.sourceType === 'url'
+            ? stored.sourceType
+            : 'local',
         sizeBytes: stored.sizeBytes,
         fileName: file.name,
         mimeType: stored.mimeType || file.type || 'image/png',
@@ -984,47 +1001,81 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
                   Audio Tracks
                 </h2>
               </div>
-              <label className="px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer transition-colors">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer transition-colors">
+                {uploadingMedia ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : null}
                 + Audio
                 <input
                   type="file"
                   multiple
+                  disabled={uploadingMedia}
                   accept=".mp3,.wav,.m4a,audio/*"
-                  onChange={(e) => handleAudioUpload(e.target.files)}
+                  onChange={(e) => {
+                    void handleAudioUpload(e.target.files);
+                    e.target.value = '';
+                  }}
                   className="hidden"
                 />
               </label>
             </div>
 
+            {mediaNotice && mediaNotice.toLowerCase().includes('audio') ? (
+              <div className="p-2.5 bg-[#F7E1D7] border border-[#EDAFB8] rounded-lg text-[11px] font-medium text-[#4A5759]">
+                {mediaNotice}
+              </div>
+            ) : null}
+
             {audioTracks.length > 0 ? (
               <div className="space-y-2">
-                {audioTracks.map((track) => (
-                  <div
-                    key={track.id}
-                    className="flex items-center justify-between gap-3 px-3 py-2 bg-[#F7E1D7]/70 border border-[#DEDBD2] rounded-lg"
-                  >
-                    <span className="text-xs font-semibold text-[#4A5759] truncate">
-                      {track.label}
-                    </span>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {track.url ? (
-                        <audio controls src={track.url} className="h-8 w-40" />
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAudioTracks((prev) =>
-                            prev.filter((t) => t.id !== track.id)
-                          )
-                        }
-                        className="p-1 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer"
-                        aria-label="Remove audio"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                {audioTracks.map((track) => {
+                  const isCloudAudio =
+                    track.sourceType === 'blob' || isVercelBlobUrl(track.url);
+                  return (
+                    <div
+                      key={track.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 bg-[#F7E1D7]/70 border border-[#DEDBD2] rounded-lg"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-[#4A5759] truncate">
+                          {track.label}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-semibold text-[#4A5759] rounded shrink-0 ${
+                            isCloudAudio ? 'bg-[#B0C4B1]' : 'bg-[#EDAFB8]'
+                          }`}
+                        >
+                          {isCloudAudio ? 'Cloud' : 'Local'}
+                        </span>
+                        {track.sizeBytes ? (
+                          <span className="text-[10px] font-mono tabular-nums text-[#4A5759]/70 shrink-0">
+                            {formatByteSize(track.sizeBytes)}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {track.url ? (
+                          <audio controls src={track.url} className="h-8 w-40" />
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!useDemoMode && isVercelBlobUrl(track.url)) {
+                              void deleteBlobAudioUrls([track.url as string]);
+                            }
+                            setAudioTracks((prev) =>
+                              prev.filter((t) => t.id !== track.id)
+                            );
+                          }}
+                          className="p-1 text-[#4A5759] hover:bg-[#EDAFB8] rounded cursor-pointer"
+                          aria-label="Remove audio"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : null}
           </section>
@@ -1078,7 +1129,7 @@ export const TeacherUploadStudio: React.FC<TeacherUploadStudioProps> = ({
               </button>
             </div>
 
-            {mediaNotice ? (
+            {mediaNotice && !mediaNotice.toLowerCase().includes('audio') ? (
               <div className="p-2.5 bg-[#F7E1D7] border border-[#EDAFB8] rounded-lg text-[11px] font-medium text-[#4A5759]">
                 {mediaNotice}
               </div>
