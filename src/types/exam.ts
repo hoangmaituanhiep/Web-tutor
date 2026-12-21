@@ -138,6 +138,10 @@ export interface ExamQuestion {
   points: number;
   rewriteStarter?: string;
   rewriteKeyword?: string;
+  groupId?: string;
+  groupTitle?: string;
+  groupWordLimitText?: string;
+  groupPassageText?: string;
 }
 
 export interface ExamSection {

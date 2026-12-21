@@ -711,9 +711,18 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
                 q.type === 'matching_headings'
                   ? /^([ivx]+)\s+—\s+(.+)$/i.exec(opt.trim())
                   : null;
+              const upperOpt = opt.trim().toUpperCase();
+              const isBoolPair =
+                q.options!.length === 2 &&
+                (upperOpt === 'TRUE' ||
+                  upperOpt === 'FALSE' ||
+                  upperOpt === 'YES' ||
+                  upperOpt === 'NO');
               const badgeText = romanHeadingMatch
                 ? romanHeadingMatch[1].toLowerCase()
-                : String.fromCharCode(65 + oIdx);
+                : isBoolPair
+                  ? upperOpt[0]
+                  : String.fromCharCode(65 + oIdx);
               const displayOptionText = romanHeadingMatch
                 ? romanHeadingMatch[2]
                 : opt;
@@ -753,6 +762,7 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
         {q.type === 'gap_fill' ? (
           <div className="space-y-1.5">
             <input
+              id={`question-input-${q.id}`}
               type="text"
               value={currentAns}
               onChange={(e) => setAnswer(q.id, e.target.value)}
@@ -1492,7 +1502,67 @@ export const StudentTestEngine: React.FC<StudentTestEngineProps> = ({
               </div>
             ) : (
               <div className="max-w-3xl mx-auto space-y-5">
-                {currentSection.questions.map((q) => renderQuestionCard(q))}
+                {currentSection.questions.map((q, qIdx) => {
+                  const prevQ =
+                    qIdx > 0 ? currentSection.questions[qIdx - 1] : null;
+                  const showGroupHeader = Boolean(
+                    q.groupId &&
+                      q.groupId !== prevQ?.groupId &&
+                      (q.groupTitle || q.groupPassageText)
+                  );
+                  return (
+                    <React.Fragment key={q.id}>
+                      {showGroupHeader ? (
+                        <div className="space-y-3 pt-2">
+                          {q.groupTitle ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#F7E1D7] border border-[#DEDBD2] rounded-xl">
+                              <h3 className="text-sm font-bold text-[#4A5759]">
+                                {q.groupTitle}
+                              </h3>
+                              {q.groupWordLimitText ? (
+                                <span className="px-2 py-0.5 text-[11px] font-mono font-semibold text-[#4A5759] bg-white/80 border border-[#DEDBD2] rounded">
+                                  {q.groupWordLimitText}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : null}
+                          {q.groupPassageText ? (
+                            <div className="bg-white border border-[#DEDBD2] rounded-xl p-5 select-text">
+                              {renderPassageWithHighlightsAndBlanks(
+                                q.groupPassageText,
+                                highlights.filter(
+                                  (h) => h.sectionId === currentSection.id
+                                ),
+                                answers,
+                                currentSection.questions,
+                                (qId) => {
+                                  setCurrentQuestionId(qId);
+                                  const el = document.getElementById(
+                                    `question-card-${qId}`
+                                  );
+                                  el?.scrollIntoView({
+                                    behavior: 'smooth',
+                                    block: 'center',
+                                  });
+                                  const inputEl = document.getElementById(
+                                    `question-input-${qId}`
+                                  ) as HTMLInputElement | null;
+                                  if (inputEl) {
+                                    window.setTimeout(
+                                      () => inputEl.focus({ preventScroll: true }),
+                                      220
+                                    );
+                                  }
+                                }
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {renderQuestionCard(q)}
+                    </React.Fragment>
+                  );
+                })}
               </div>
             )}
 

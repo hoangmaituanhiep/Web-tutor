@@ -7,6 +7,7 @@ import {
   Download,
   Edit3,
   Eye,
+  Flag,
   HelpCircle,
   Loader2,
   Plus,
@@ -635,24 +636,32 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                           )}
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setVerifyError(null);
-                              if (hasWriting) {
-                                setGradingWritingSub(sub);
-                              } else {
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVerifyError(null);
                                 setInspectingSub(sub);
-                              }
-                            }}
-                            className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
-                              hasWriting
-                                ? 'text-white bg-[#4A5759] hover:bg-[#4A5759]/90'
-                                : 'text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85'
-                            }`}
-                          >
-                            {hasWriting ? 'Grade Writing' : 'Inspect'}
-                          </button>
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-md cursor-pointer whitespace-nowrap"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              View
+                            </button>
+                            {hasWriting ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVerifyError(null);
+                                  setGradingWritingSub(sub);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-md cursor-pointer whitespace-nowrap"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                Grade Writing
+                              </button>
+                            ) : null}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -722,8 +731,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         <div className="fixed inset-0 z-50 bg-[#4A5759]/50 flex items-center justify-center p-4">
           <div className="bg-white border border-[#DEDBD2] rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col">
             <div className="px-6 py-4 bg-[#F7E1D7] rounded-t-2xl border-b border-[#DEDBD2] flex items-center justify-between gap-4">
-              <div>
-                <h3 className="text-base font-bold text-[#4A5759]">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-[#4A5759] truncate">
                   {inspectingSub.studentName} · {inspectingSub.studentEmail}
                 </h3>
                 <p className="text-xs font-mono tabular-nums text-[#4A5759]/85 mt-0.5">
@@ -733,17 +742,39 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   )}
                   /{inspectingSub.maxScale} ({inspectingSub.rawScore}/
                   {inspectingSub.totalPoints}) ·{' '}
+                  {formatDuration(inspectingSub.elapsedSeconds)} ·{' '}
                   {inspectingSub.violationCount ?? 0} violations
+                  {inspectingSub.flaggedIds?.length
+                    ? ` · ${inspectingSub.flaggedIds.length} flagged`
+                    : ''}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setInspectingSub(null)}
-                className="text-[#4A5759]/75 hover:text-[#4A5759] cursor-pointer"
-                aria-label="Close"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {inspectingSub.results.some(
+                  (r) => r.questionType === 'writing'
+                ) ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = inspectingSub;
+                      setInspectingSub(null);
+                      setGradingWritingSub(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    Grade Writing
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setInspectingSub(null)}
+                  className="text-[#4A5759]/75 hover:text-[#4A5759] cursor-pointer"
+                  aria-label="Close"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="p-6 overflow-y-auto space-y-4">
@@ -756,15 +787,34 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               {inspectingSub.results.map((res, idx) => {
                 const isVerifying =
                   verifyingKey === `${inspectingSub.id}-${idx}`;
+                const isWriting = res.questionType === 'writing';
+                const isFlagged = Boolean(
+                  inspectingSub.flaggedIds?.includes(res.questionId) ||
+                    (res.parentQuestionId &&
+                      inspectingSub.flaggedIds?.includes(res.parentQuestionId))
+                );
                 return (
                   <div
                     key={`${res.questionId}-${idx}`}
                     className="p-4 bg-[#DEDBD2]/35 border border-[#DEDBD2] rounded-xl space-y-2.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-mono font-bold text-[#4A5759]">
-                        {res.label} · {res.questionType}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-mono font-bold text-[#4A5759]">
+                          {res.label} · {res.questionType}
+                        </span>
+                        {isFlagged ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8]/70 text-[11px] font-semibold text-[#4A5759]">
+                            <Flag className="w-3 h-3" />
+                            Flagged
+                          </span>
+                        ) : null}
+                        {isWriting && typeof res.wordCount === 'number' ? (
+                          <span className="px-2 py-0.5 rounded bg-white border border-[#DEDBD2] text-[11px] font-mono text-[#4A5759]/80">
+                            {res.wordCount} words
+                          </span>
+                        ) : null}
+                      </div>
                       <div className="flex items-center gap-2 text-xs font-semibold">
                         {res.status === 'correct' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#B0C4B1] text-[#4A5759]">
@@ -784,80 +834,135 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDAFB8] text-[#4A5759]">
                             <XCircle className="w-3.5 h-3.5" />
-                            0/{res.maxPoints}
+                            {res.earnedPoints}/{res.maxPoints}
                           </span>
                         )}
                       </div>
                     </div>
 
-                    <p className="text-xs font-medium text-[#4A5759]">
+                    <p className="text-xs font-medium text-[#4A5759] whitespace-pre-wrap">
                       {res.prompt}
                     </p>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                      <div className="p-2.5 bg-white border border-[#DEDBD2] rounded">
+                    {isWriting ? (
+                      <div className="p-3 bg-white border border-[#DEDBD2] rounded text-xs space-y-1">
                         <span className="text-[#4A5759]/70 block font-semibold">
-                          Student
+                          Student Response
                         </span>
-                        <span className="text-[#4A5759]">
+                        <div className="text-[#4A5759] whitespace-pre-wrap leading-relaxed">
                           {res.studentAnswer || '—'}
-                        </span>
+                        </div>
                       </div>
-                      <div className="p-2.5 bg-[#F7E1D7]/55 border border-[#DEDBD2] rounded">
-                        <span className="text-[#4A5759]/70 block font-semibold">
-                          Key
-                        </span>
-                        <span className="font-mono text-[#4A5759]">
-                          {res.expectedAnswer || '—'}
-                        </span>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        <div className="p-2.5 bg-white border border-[#DEDBD2] rounded">
+                          <span className="text-[#4A5759]/70 block font-semibold">
+                            Student
+                          </span>
+                          <span className="text-[#4A5759] whitespace-pre-wrap">
+                            {res.studentAnswer || '—'}
+                          </span>
+                        </div>
+                        <div className="p-2.5 bg-[#F7E1D7]/55 border border-[#DEDBD2] rounded">
+                          <span className="text-[#4A5759]/70 block font-semibold">
+                            Key
+                          </span>
+                          <span className="font-mono text-[#4A5759] whitespace-pre-wrap">
+                            {res.expectedAnswer || '—'}
+                          </span>
+                        </div>
                       </div>
-                    </div>
+                    )}
+
+                    {res.rubricScores && res.rubricScores.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5 text-[11px]">
+                        {res.rubricScores.map((rs) => (
+                          <span
+                            key={rs.id}
+                            className="px-2 py-0.5 rounded bg-[#F7E1D7] border border-[#DEDBD2] font-mono text-[#4A5759]"
+                          >
+                            {rs.label}: {rs.score}/{rs.maxPoints}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {res.teacherComment ? (
+                      <div className="p-2.5 bg-[#F7E1D7] border border-[#DEDBD2] rounded text-xs text-[#4A5759] whitespace-pre-wrap">
+                        <span className="font-semibold">Teacher Note:</span>{' '}
+                        {res.teacherComment}
+                      </div>
+                    ) : null}
+
+                    {res.explanation ? (
+                      <div className="p-2.5 bg-white/80 border border-[#DEDBD2] rounded text-xs text-[#4A5759]/90 whitespace-pre-wrap">
+                        <span className="font-semibold text-[#4A5759]">
+                          Explanation:
+                        </span>{' '}
+                        {res.explanation}
+                      </div>
+                    ) : null}
 
                     {res.aiFeedback ? (
-                      <div className="p-2.5 bg-[#F7E1D7] border border-[#B0C4B1] rounded text-xs text-[#4A5759]">
+                      <div className="p-2.5 bg-[#F7E1D7] border border-[#B0C4B1] rounded text-xs text-[#4A5759] whitespace-pre-wrap">
                         <span className="font-semibold">AI Note:</span>{' '}
                         {res.aiFeedback}
                       </div>
                     ) : null}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <div className="flex items-center gap-1.5">
+                      {isWriting ? (
                         <button
                           type="button"
-                          onClick={() =>
-                            handleManualScoreUpdate(
-                              inspectingSub,
-                              idx,
-                              res.maxPoints
-                            )
-                          }
-                          className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#B0C4B1] rounded cursor-pointer"
+                          onClick={() => {
+                            const target = inspectingSub;
+                            setInspectingSub(null);
+                            setGradingWritingSub(target);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#4A5759] hover:bg-[#4A5759]/90 rounded-lg cursor-pointer"
                         >
-                          {res.maxPoints} pt
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Open Writing Grader
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleManualScoreUpdate(
-                              inspectingSub,
-                              idx,
-                              res.maxPoints / 2
-                            )
-                          }
-                          className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#F7E1D7] rounded cursor-pointer"
-                        >
-                          {res.maxPoints / 2} pt
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleManualScoreUpdate(inspectingSub, idx, 0)
-                          }
-                          className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#EDAFB8] rounded cursor-pointer"
-                        >
-                          0 pt
-                        </button>
-                      </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleManualScoreUpdate(
+                                inspectingSub,
+                                idx,
+                                res.maxPoints
+                              )
+                            }
+                            className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#B0C4B1] rounded cursor-pointer"
+                          >
+                            {res.maxPoints} pt
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleManualScoreUpdate(
+                                inspectingSub,
+                                idx,
+                                res.maxPoints / 2
+                              )
+                            }
+                            className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#F7E1D7] rounded cursor-pointer"
+                          >
+                            {res.maxPoints / 2} pt
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleManualScoreUpdate(inspectingSub, idx, 0)
+                            }
+                            className="px-2 py-1 text-xs font-semibold text-[#4A5759] bg-white border border-[#DEDBD2] hover:bg-[#EDAFB8] rounded cursor-pointer"
+                          >
+                            0 pt
+                          </button>
+                        </div>
+                      )}
 
                       {res.questionType === 'sentence_rewrite' ? (
                         <button
@@ -975,6 +1080,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             submission={gradingWritingSub}
             useDemoMode={useDemoMode}
             onClose={() => setGradingWritingSub(null)}
+            onInspectFull={() => {
+              const target = gradingWritingSub;
+              setGradingWritingSub(null);
+              setInspectingSub(target);
+            }}
             onSaved={(updated) => {
               setSubmissions((prev) => {
                 const next = prev.map((s) =>

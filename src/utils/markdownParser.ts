@@ -23,11 +23,23 @@ C) poss**e**ssion
 D) Am**e**rican
 Answer: A
 
-## Section: Listening Notes [type: listening]
-1. Membership deposit amount [limit: 2 words]
-Answer: 15 / fifteen
+## Section: Listening Practice [type: listening]
 
-2. Main desk location
+### Subsection: True or False [type: mcq]
+
+1. The speaker prefers traveling by train.
+True
+False
+Answer: False
+Explanation: She mentions cycling is faster for short commutes.
+
+### Subsection: Use NO MORE THAN TWO WORDS [type: cloze; limit: 2 words]
+
+> Visitors must leave a small __2__ at the reception desk before entering the __3__ gallery.
+
+### Subsection: Multiple Choice [type: mcq]
+
+4. Main desk location
 A) North entrance
 B) Ground reception
 C) Second floor
@@ -35,13 +47,13 @@ D) Garden annex
 Answer: B
 
 ## Section: Cloze Passage [type: cloze]
-> Early maritime navigators found longitude __3__ to calculate because pendulum clocks proved __4__ on rolling decks.
+> Early maritime navigators found longitude __5__ to calculate because pendulum clocks proved __6__ on rolling decks.
 
-3. Blank (3) [limit: 1 word]
+5. Blank (5) [limit: 1 word]
 Answer: difficult / hard
 Explanation: Maritime clocks struggled with ship motion.
 
-4. Blank (4) [limit: 1 word]
+6. Blank (6) [limit: 1 word]
 Answer: unreliable
 
 ## Section: Urban Ecology [type: reading]
@@ -52,20 +64,20 @@ List of headings
 **ii**, Rising municipal maintenance budgets
 ---
 
-5. Paragraph A -> ____
+7. Paragraph A -> ____
 Answer: i / I
 
-6. Dense micro-forests reduce street temperatures by up to 4.2 ______. [limit: 2 words]
+8. Dense micro-forests reduce street temperatures by up to 4.2 ______. [limit: 2 words]
 Answer: degrees Celsius / degrees
 
 ## Section: Sentence Transformation [type: rewrite]
-7. Original: "It was unnecessary for students to bring calculators."
+9. Original: "It was unnecessary for students to bring calculators."
 Keyword: NEED
 Starter: Students
 Answer: Students did not need to bring calculators / Students needn't have brought calculators
 
 ## Section: Writing [type: writing]
-8. Write a paragraph giving your opinion on urban micro-forests. [min: 120 words; max: 180 words]
+10. Write a paragraph giving your opinion on urban micro-forests. [min: 120 words; max: 180 words]
 `;
 
 function mapSectionType(rawType: string): {
@@ -88,7 +100,101 @@ function mapSectionType(rawType: string): {
   if (normalized === 'writing') {
     return { layoutType: 'writing', defaultQuestionType: 'writing' };
   }
+  if (normalized === 'tfng') {
+    return { layoutType: 'focused', defaultQuestionType: 'tfng' };
+  }
+  if (normalized === 'ynng') {
+    return { layoutType: 'focused', defaultQuestionType: 'ynng' };
+  }
+  if (normalized === 'gap_fill' || normalized === 'gap-fill' || normalized === 'fill') {
+    return { layoutType: 'focused', defaultQuestionType: 'gap_fill' };
+  }
   return { layoutType: 'focused', defaultQuestionType: 'mcq' };
+}
+
+function formatWordLimitText(limit: number): string {
+  return limit === 1 ? 'NO MORE THAN ONE WORD' : `NO MORE THAN ${limit} WORDS`;
+}
+
+function parseHeaderAttributes(rawHeader: string): {
+  title: string;
+  typeSpec?: string;
+  wordLimit?: number;
+  wordLimitText?: string;
+} {
+  let title = rawHeader.trim();
+  let typeSpec: string | undefined;
+  let wordLimit: number | undefined;
+  let wordLimitText: string | undefined;
+
+  const attrBlockMatch = /\[([^\]]+)\]/.exec(title);
+  if (attrBlockMatch) {
+    const inner = attrBlockMatch[1];
+    title = title.replace(attrBlockMatch[0], '').trim();
+
+    const typeMatch = /\btype\s*:\s*([a-z_-]+)/i.exec(inner);
+    if (typeMatch) {
+      typeSpec = typeMatch[1].trim().toLowerCase();
+    }
+
+    const limitMatch = /\blimit\s*:\s*(\d+)(?:\s*words?)?/i.exec(inner);
+    if (limitMatch) {
+      const parsed = Number(limitMatch[1]);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        wordLimit = parsed;
+        wordLimitText = formatWordLimitText(parsed);
+      }
+    }
+  }
+
+  // Fallback: infer word limit from title text like "Use NO MORE THAN TWO WORDS"
+  if (!wordLimit) {
+    const wordMap: Record<string, number> = {
+      one: 1,
+      two: 2,
+      three: 3,
+      four: 4,
+      five: 5,
+    };
+    const phraseMatch = /no\s+more\s+than\s+(\d+|one|two|three|four|five)\s+words?/i.exec(
+      title
+    );
+    if (phraseMatch) {
+      const token = phraseMatch[1].toLowerCase();
+      const parsed = wordMap[token] ?? Number(token);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        wordLimit = parsed;
+        wordLimitText = formatWordLimitText(parsed);
+      }
+    }
+  }
+
+  return { title, typeSpec, wordLimit, wordLimitText };
+}
+
+function parseBareBooleanOption(rawLine: string): string | null {
+  const normalized = rawLine.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (normalized === 'true') return 'True';
+  if (normalized === 'false') return 'False';
+  if (normalized === 'yes') return 'Yes';
+  if (normalized === 'no') return 'No';
+  if (normalized === 'not given') return 'Not Given';
+  return null;
+}
+
+function extractInlineBlankNumbers(normalizedPassage: string): number[] {
+  const seen = new Set<number>();
+  const ordered: number[] = [];
+  const regex = /\{\{(\d+)\}\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(normalizedPassage)) !== null) {
+    const num = Number(match[1]);
+    if (Number.isFinite(num) && num > 0 && !seen.has(num)) {
+      seen.add(num);
+      ordered.push(num);
+    }
+  }
+  return ordered;
 }
 
 function extractPromptMetadata(text: string): {
@@ -207,7 +313,20 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
 
   let currentSection: ExamSection | null = null;
   let currentDefaultQType: QuestionType = 'mcq';
+  let currentSectionDefaultQType: QuestionType = 'mcq';
   let currentQuestion: ExamQuestion | null = null;
+
+  // Subsection state (### Subsection: ... [type: ...; limit: N words])
+  let subsectionCounter = 0;
+  let currentSubId: string | undefined;
+  let currentSubTitle: string | undefined;
+  let currentSubTypeSpec: string | undefined;
+  let currentSubWordLimit: number | undefined;
+  let currentSubWordLimitText: string | undefined;
+  let currentSubPassageLines: string[] = [];
+  let currentSubQuestionStartIdx = 0;
+  let currentSubHasExplicitPrefixOptions = false;
+
   let passageLines: string[] = [];
   let tableBuffer: string[] = [];
   let inFenceBlock = false;
@@ -231,9 +350,96 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
 
   const flushPassage = () => {
     if (currentSection && passageLines.length > 0) {
-      appendToPassage(passageLines.join('\n'), false);
+      const rawBlock = passageLines.join('\n');
       passageLines = [];
+      if (currentSection.layoutType === 'listening') {
+        currentSubPassageLines.push(rawBlock);
+        return;
+      }
+      appendToPassage(rawBlock, false);
     }
+  };
+
+  const flushSubsection = () => {
+    if (!currentSection) return;
+    const rawSubPassage = currentSubPassageLines.join('\n\n').trim();
+    const normalizedSubPassage = rawSubPassage
+      ? normalizePassageBlanks(rawSubPassage)
+      : '';
+    const blankNums = normalizedSubPassage
+      ? extractInlineBlankNumbers(normalizedSubPassage)
+      : [];
+
+    const existingSlice = currentSection.questions.slice(
+      currentSubQuestionStartIdx
+    );
+    const existingNums = new Set(existingSlice.map((q) => q.number));
+
+    // Auto-create gap_fill questions for inline cloze blanks without explicit numbered items
+    const isClozeOrHasBlanks =
+      currentSubTypeSpec === 'cloze' || blankNums.length > 0;
+    if (isClozeOrHasBlanks && blankNums.length > 0) {
+      const generated: ExamQuestion[] = [];
+      for (const num of blankNums) {
+        if (!existingNums.has(num)) {
+          generated.push({
+            id: `q-md-blank-${Date.now()}-${num}-${Math.random().toString(36).slice(2, 5)}`,
+            number: num,
+            type: 'gap_fill',
+            prompt: `Blank (${num})`,
+            wordLimit: currentSubWordLimit,
+            wordLimitText: currentSubWordLimitText,
+            answerKey: '',
+            points: 1,
+            groupId:
+              currentSubId ||
+              `sub-md-auto-${Date.now()}-${++subsectionCounter}`,
+            groupTitle: currentSubTitle,
+            groupWordLimitText: currentSubWordLimitText,
+          });
+        }
+      }
+      if (generated.length > 0) {
+        const merged = [...existingSlice, ...generated].sort(
+          (a, b) => a.number - b.number
+        );
+        currentSection.questions.splice(
+          currentSubQuestionStartIdx,
+          existingSlice.length,
+          ...merged
+        );
+      }
+    }
+
+    // Attach inline passage text & group metadata onto the first question of the subsection
+    const finalSlice = currentSection.questions.slice(
+      currentSubQuestionStartIdx
+    );
+    if (finalSlice.length > 0 && (currentSubId || normalizedSubPassage)) {
+      const fallbackGroupId =
+        currentSubId || `sub-md-auto-${Date.now()}-${++subsectionCounter}`;
+      finalSlice.forEach((q, idx) => {
+        if (!q.groupId) q.groupId = fallbackGroupId;
+        if (!q.groupTitle && currentSubTitle) q.groupTitle = currentSubTitle;
+        if (!q.groupWordLimitText && currentSubWordLimitText) {
+          q.groupWordLimitText = currentSubWordLimitText;
+        }
+        if (idx === 0 && normalizedSubPassage) {
+          q.groupPassageText = normalizedSubPassage;
+        }
+      });
+    } else if (normalizedSubPassage && currentSection.layoutType !== 'listening') {
+      appendToPassage(rawSubPassage, Boolean(currentSection.passageText));
+    }
+
+    currentSubId = undefined;
+    currentSubTitle = undefined;
+    currentSubTypeSpec = undefined;
+    currentSubWordLimit = undefined;
+    currentSubWordLimitText = undefined;
+    currentSubPassageLines = [];
+    currentSubQuestionStartIdx = currentSection.questions.length;
+    currentDefaultQType = currentSectionDefaultQType;
   };
 
   const flushReferenceBlock = (blockLines: string[]) => {
@@ -415,6 +621,25 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
       hasAnswerKey = true;
     }
 
+    // Apply subsection defaults if question didn't specify its own
+    if (currentSubId) {
+      q.groupId = q.groupId || currentSubId;
+      if (currentSubTitle && !q.groupTitle) q.groupTitle = currentSubTitle;
+      if (currentSubWordLimitText && !q.groupWordLimitText) {
+        q.groupWordLimitText = currentSubWordLimitText;
+      }
+    }
+    if (currentSubWordLimit && q.wordLimit === undefined && q.type === 'gap_fill') {
+      q.wordLimit = currentSubWordLimit;
+    }
+    if (
+      currentSubWordLimitText &&
+      !q.wordLimitText &&
+      q.type === 'gap_fill'
+    ) {
+      q.wordLimitText = currentSubWordLimitText;
+    }
+
     // If question has no options and isn't rewrite/form_table/writing/matching_headings, make it gap_fill
     if (
       (!q.options || q.options.length === 0) &&
@@ -424,9 +649,16 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
       q.type !== 'matching_headings'
     ) {
       q.type = 'gap_fill';
+      if (currentSubWordLimit && q.wordLimit === undefined) {
+        q.wordLimit = currentSubWordLimit;
+      }
+      if (currentSubWordLimitText && !q.wordLimitText) {
+        q.wordLimitText = currentSubWordLimitText;
+      }
     }
 
     currentSection.questions.push(q);
+    currentSubHasExplicitPrefixOptions = false;
   };
 
   const ensureSection = () => {
@@ -460,27 +692,25 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
     }
 
     // H2 Section: ## Section: Name [type: reading]
-    if (/^##\s+/.test(line)) {
+    if (/^##\s+/.test(line) && !/^###/.test(line)) {
       if (inFenceBlock) flushFenceBlock();
       if (inHeadingList) flushHeadingBuffer();
       finalizeQuestion(currentQuestion);
       currentQuestion = null;
       flushPassage();
       flushTableQuestion();
+      flushSubsection();
 
-      let headerBody = line.replace(/^##\s+/, '').replace(/^Section:\s*/i, '');
-      let typeSpec = 'mcq';
-      const typeMatch = /\[type:\s*([a-z_]+)\]/i.exec(headerBody);
-      if (typeMatch) {
-        typeSpec = typeMatch[1];
-        headerBody = headerBody.replace(typeMatch[0], '').trim();
-      }
-      const mapped = mapSectionType(typeSpec);
+      const headerAttrs = parseHeaderAttributes(
+        line.replace(/^##\s+/, '').replace(/^Section:\s*/i, '')
+      );
+      const mapped = mapSectionType(headerAttrs.typeSpec || 'mcq');
+      currentSectionDefaultQType = mapped.defaultQuestionType;
       currentDefaultQType = mapped.defaultQuestionType;
 
       currentSection = {
         id: `sec-md-${Date.now()}-${sections.length + 1}`,
-        title: headerBody || `Section ${sections.length + 1}`,
+        title: headerAttrs.title || `Section ${sections.length + 1}`,
         instructions:
           mapped.layoutType === 'listening'
             ? 'Listen and answer.'
@@ -492,11 +722,51 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
         layoutType: mapped.layoutType,
         passageTitle:
           mapped.layoutType === 'reading' || mapped.layoutType === 'cloze'
-            ? headerBody
+            ? headerAttrs.title
             : undefined,
         questions: [],
       };
+      currentSubQuestionStartIdx = 0;
       sections.push(currentSection);
+      continue;
+    }
+
+    // H3 Subsection: ### Subsection: Title [type: cloze; limit: 2 words]
+    if (/^###\s+/.test(line)) {
+      ensureSection();
+      if (inFenceBlock) flushFenceBlock();
+      if (inHeadingList) flushHeadingBuffer();
+      finalizeQuestion(currentQuestion);
+      currentQuestion = null;
+      flushPassage();
+      flushTableQuestion();
+      flushSubsection();
+
+      const subAttrs = parseHeaderAttributes(
+        line.replace(/^###\s+/, '').replace(/^Subsection:\s*/i, '')
+      );
+      currentSubId = `sub-md-${Date.now()}-${++subsectionCounter}`;
+      currentSubTitle = subAttrs.title || `Part ${subsectionCounter}`;
+      currentSubTypeSpec = subAttrs.typeSpec;
+      currentSubWordLimit = subAttrs.wordLimit;
+      currentSubWordLimitText = subAttrs.wordLimitText;
+      currentSubPassageLines = [];
+      currentSubQuestionStartIdx = currentSection!.questions.length;
+
+      if (subAttrs.typeSpec) {
+        if (subAttrs.typeSpec === 'cloze') {
+          currentDefaultQType =
+            currentSection!.layoutType === 'listening'
+              ? 'gap_fill'
+              : 'cloze_mcq';
+        } else {
+          currentDefaultQType = mapSectionType(
+            subAttrs.typeSpec
+          ).defaultQuestionType;
+        }
+      } else {
+        currentDefaultQType = currentSectionDefaultQType;
+      }
       continue;
     }
 
@@ -584,8 +854,8 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
         number: qNum,
         type: currentDefaultQType,
         prompt: meta.cleaned,
-        wordLimit: meta.wordLimit,
-        wordLimitText: meta.wordLimitText,
+        wordLimit: meta.wordLimit ?? currentSubWordLimit,
+        wordLimitText: meta.wordLimitText ?? currentSubWordLimitText,
         minWords: meta.minWords,
         recommendedWords: meta.recommendedWords,
         options: [],
@@ -595,7 +865,11 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
             : currentDefaultQType === 'writing'
               ? 9
               : 1,
+        groupId: currentSubId,
+        groupTitle: currentSubTitle,
+        groupWordLimitText: currentSubWordLimitText,
       };
+      currentSubHasExplicitPrefixOptions = false;
       continue;
     }
 
@@ -604,6 +878,7 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
     if (optMatch && currentQuestion) {
       currentQuestion.options = currentQuestion.options || [];
       currentQuestion.options.push(optMatch[2].trim());
+      currentSubHasExplicitPrefixOptions = true;
       if (
         currentQuestion.type !== 'cloze_mcq' &&
         currentQuestion.type !== 'map_labeling'
@@ -611,6 +886,32 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
         currentQuestion.type = 'mcq';
       }
       continue;
+    }
+
+    // Bare boolean options (True / False / Yes / No / Not Given) without A)/B) prefix
+    if (
+      currentQuestion &&
+      !currentQuestion.answerKey &&
+      !currentSubHasExplicitPrefixOptions
+    ) {
+      const bareOpt = parseBareBooleanOption(line);
+      if (bareOpt) {
+        currentQuestion.options = currentQuestion.options || [];
+        if (
+          !currentQuestion.options.some(
+            (o) => o.toLowerCase() === bareOpt.toLowerCase()
+          )
+        ) {
+          currentQuestion.options.push(bareOpt);
+        }
+        if (
+          currentQuestion.type !== 'cloze_mcq' &&
+          currentQuestion.type !== 'map_labeling'
+        ) {
+          currentQuestion.type = 'mcq';
+        }
+        continue;
+      }
     }
 
     // Answer (tolerant of common typos: Asnwer / Anwser / Ans)
@@ -695,6 +996,7 @@ export function parseMarkdownTest(markdown: string): ParsedMarkdownExam {
   finalizeQuestion(currentQuestion);
   flushPassage();
   flushTableQuestion();
+  flushSubsection();
 
   // Downgrade cloze/reading sections with no passage text to single-column focused layout
   for (const sec of sections) {

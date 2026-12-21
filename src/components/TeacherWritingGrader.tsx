@@ -46,6 +46,7 @@ interface TeacherWritingGraderProps {
   submission: Submission;
   useDemoMode: boolean;
   onClose: () => void;
+  onInspectFull?: () => void;
   onSaved: (updated: Submission) => void;
 }
 
@@ -141,6 +142,7 @@ export const TeacherWritingGrader: React.FC<TeacherWritingGraderProps> = ({
   submission,
   useDemoMode,
   onClose,
+  onInspectFull,
   onSaved,
 }) => {
   const writingIndices = useMemo(
@@ -688,6 +690,16 @@ export const TeacherWritingGrader: React.FC<TeacherWritingGraderProps> = ({
                   </button>
                 ))}
               </div>
+            ) : null}
+
+            {onInspectFull ? (
+              <button
+                type="button"
+                onClick={onInspectFull}
+                className="px-2.5 py-1.5 text-xs font-semibold text-[#4A5759] bg-[#B0C4B1] hover:bg-[#B0C4B1]/85 rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                Full Submission
+              </button>
             ) : null}
 
             <button
