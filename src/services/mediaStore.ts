@@ -659,7 +659,31 @@ export async function uploadExamMedia(
   // Non-image media (audio tracks): always cache locally in IndexedDB,
   // and upload directly to Vercel Blob when authenticated outside Demo Mode.
   const localUrl = await saveMediaToIndexedDb(mediaKey, file);
-  const mimeType = file.type || 'audio/mpeg';
+  const rawMime = (file.type || '').toLowerCase().trim();
+  const fileName = file instanceof File ? file.name.toLowerCase() : '';
+  const mimeType = (() => {
+    if (
+      rawMime === 'audio/mpeg' ||
+      rawMime === 'audio/mp3' ||
+      rawMime === 'audio/wav' ||
+      rawMime === 'audio/wave' ||
+      rawMime === 'audio/x-wav' ||
+      rawMime === 'audio/mp4' ||
+      rawMime === 'audio/m4a' ||
+      rawMime === 'audio/x-m4a' ||
+      rawMime === 'audio/aac' ||
+      rawMime === 'audio/ogg' ||
+      rawMime === 'audio/webm'
+    ) {
+      return rawMime === 'audio/mp3' ? 'audio/mpeg' : rawMime;
+    }
+    if (fileName.endsWith('.wav')) return 'audio/wav';
+    if (fileName.endsWith('.m4a') || fileName.endsWith('.mp4')) return 'audio/mp4';
+    if (fileName.endsWith('.aac')) return 'audio/aac';
+    if (fileName.endsWith('.ogg')) return 'audio/ogg';
+    if (fileName.endsWith('.webm')) return 'audio/webm';
+    return 'audio/mpeg';
+  })();
   const sizeBytes = Math.round(file.size);
 
   if (!useDemoMode) {
@@ -683,6 +707,7 @@ export async function uploadExamMedia(
             access: 'public',
             handleUploadUrl: '/api/media/audio/upload',
             contentType: mimeType,
+            multipart: file.size > 4 * 1024 * 1024,
             headers,
           });
           return {
@@ -705,7 +730,8 @@ export async function uploadExamMedia(
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Cloud audio upload failed.';
-      if (msg.toLowerCase().includes('not configured')) {
+      const lower = msg.toLowerCase();
+      if (lower.includes('not configured')) {
         return {
           url: localUrl,
           indexedDbKey: mediaKey,
@@ -715,6 +741,16 @@ export async function uploadExamMedia(
           warning:
             'Cloud audio not configured (saved in this browser only). Add BLOB_READ_WRITE_TOKEN to Vercel/Secrets.',
         };
+      }
+      if (
+        lower.includes('cannot use public access on a private store') ||
+        lower.includes('failed to fetch') ||
+        lower.includes('service is currently unavailable') ||
+        lower.includes('blob service')
+      ) {
+        throw new Error(
+          'Vercel Blob rejected the upload (400/CORS). Check in Vercel Dashboard -> Storage -> Blob that your store Access is set to Public (not Private). If it is Private, create a new Public Blob store and reconnect it.'
+        );
       }
       throw new Error(`Audio upload failed: ${msg}`);
     }
