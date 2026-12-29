@@ -6,6 +6,7 @@ const CSRF_HEADER_NAME = 'X-CSRF-Token';
 // Kept strictly in JS memory (never localStorage or sessionStorage)
 let inMemoryJwtToken: string | null = null;
 let inMemoryCsrfToken: string | null = null;
+let inMemorySessionUser: UserProfile | null = null;
 
 export function setSessionToken(token: string | null): void {
   inMemoryJwtToken = token;
@@ -15,18 +16,27 @@ export function getSessionToken(): string | null {
   return inMemoryJwtToken;
 }
 
+export function getSessionUser(): UserProfile | null {
+  return inMemorySessionUser;
+}
+
 function readCookie(name: string): string | null {
   if (typeof document === 'undefined' || !document.cookie) return null;
   const parts = document.cookie.split(';');
+  let found: string | null = null;
   for (const part of parts) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
     const k = part.slice(0, idx).trim();
     if (k === name) {
-      return decodeURIComponent(part.slice(idx + 1).trim());
+      try {
+        found = decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        found = part.slice(idx + 1).trim();
+      }
     }
   }
-  return null;
+  return found;
 }
 
 export function getCsrfToken(): string | null {
@@ -38,9 +48,13 @@ export function getCsrfToken(): string | null {
   return inMemoryCsrfToken;
 }
 
-export async function ensureCsrfToken(): Promise<string | null> {
-  const existing = getCsrfToken();
-  if (existing) return existing;
+export async function ensureCsrfToken(
+  forceRefresh = false
+): Promise<string | null> {
+  if (!forceRefresh) {
+    const existing = getCsrfToken();
+    if (existing) return existing;
+  }
   try {
     const resp = await fetch('/api/auth/csrf', {
       method: 'GET',
@@ -83,21 +97,48 @@ export async function apiFetch(
     method === 'PATCH' ||
     method === 'DELETE';
 
-  const headers = new Headers(init.headers);
-  if (inMemoryJwtToken && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${inMemoryJwtToken}`);
-  }
-  if (isMutation && !headers.has(CSRF_HEADER_NAME)) {
-    const csrfToken = await ensureCsrfToken();
-    if (csrfToken) {
-      headers.set(CSRF_HEADER_NAME, csrfToken);
+  const sendWithCsrf = async (csrfOverride?: string | null): Promise<Response> => {
+    const headers = new Headers(init.headers);
+    if (inMemoryJwtToken && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${inMemoryJwtToken}`);
+    }
+    if (isMutation) {
+      const csrfToken =
+        csrfOverride !== undefined
+          ? csrfOverride
+          : headers.get(CSRF_HEADER_NAME) || (await ensureCsrfToken());
+      if (csrfToken) {
+        headers.set(CSRF_HEADER_NAME, csrfToken);
+      }
+    }
+    return fetch(input, {
+      ...init,
+      headers,
+      credentials: 'include',
+    });
+  };
+
+  const resp = await sendWithCsrf();
+  if (isMutation && resp.status === 403) {
+    try {
+      const preview = await resp.clone().json();
+      if (
+        preview &&
+        typeof preview === 'object' &&
+        String((preview as { error?: unknown }).error || '')
+          .toLowerCase()
+          .includes('cross-site')
+      ) {
+        const freshCsrf = await ensureCsrfToken(true);
+        if (freshCsrf) {
+          return await sendWithCsrf(freshCsrf);
+        }
+      }
+    } catch {
+      // Return original response if body isn't JSON
     }
   }
-  return fetch(input, {
-    ...init,
-    headers,
-    credentials: 'include',
-  });
+  return resp;
 }
 
 export interface SessionRestoreResponse {
@@ -118,10 +159,12 @@ export async function restoreJwtSession(): Promise<SessionRestoreResponse> {
     if (data.csrfToken) {
       inMemoryCsrfToken = data.csrfToken;
     }
-    if (data.authenticated && data.token) {
+    if (data.authenticated && data.token && data.user) {
       setSessionToken(data.token);
+      inMemorySessionUser = data.user;
     } else if (!data.authenticated) {
       setSessionToken(null);
+      inMemorySessionUser = null;
     }
     return data;
   } catch {
@@ -160,6 +203,7 @@ export async function issueFirebaseJwtSession(params: {
   if (data.token) {
     setSessionToken(data.token);
   }
+  inMemorySessionUser = data.user;
   return data.user;
 }
 
@@ -204,6 +248,7 @@ export async function issueDemoJwtSession(params: {
   if (data.token) {
     setSessionToken(data.token);
   }
+  inMemorySessionUser = data.user;
   return data.user;
 }
 
@@ -215,5 +260,6 @@ export async function clearJwtSession(): Promise<void> {
   } finally {
     setSessionToken(null);
     inMemoryCsrfToken = null;
+    inMemorySessionUser = null;
   }
 }

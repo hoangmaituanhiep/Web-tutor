@@ -44,6 +44,8 @@ import type {
 import {
   apiFetch,
   clearJwtSession,
+  getSessionToken,
+  getSessionUser,
   issueDemoJwtSession,
   issueFirebaseJwtSession,
 } from './apiClient';
@@ -680,6 +682,21 @@ export async function signOutUser(isDemo: boolean): Promise<void> {
   ]);
 }
 
+async function waitForFirebaseAuthReady(): Promise<boolean> {
+  if (!isFirebaseConfigured || !auth) return false;
+  try {
+    if (typeof auth.authStateReady === 'function') {
+      await Promise.race([
+        auth.authStateReady(),
+        new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    }
+  } catch {
+    // Proceed and let callers handle missing auth gracefully
+  }
+  return Boolean(auth.currentUser);
+}
+
 export function subscribeFirebaseAuth(
   cb: (profile: UserProfile | null) => void,
   onPendingTeacher?: (email: string) => void
@@ -692,6 +709,16 @@ export function subscribeFirebaseAuth(
       cb(null);
       return;
     }
+    const existingSessionUser = getSessionUser();
+    if (
+      getSessionToken() &&
+      existingSessionUser &&
+      existingSessionUser.uid === fbUser.uid &&
+      !existingSessionUser.isDemo
+    ) {
+      cb(existingSessionUser);
+      return;
+    }
     try {
       const idToken = await fbUser.getIdToken();
       const jwtUser = await issueFirebaseJwtSession({ idToken });
@@ -700,8 +727,19 @@ export function subscribeFirebaseAuth(
       if ((err as { pendingVerification?: boolean }).pendingVerification) {
         await signOut(auth!);
         onPendingTeacher?.(fbUser.email || '');
+        cb(null);
+        return;
       }
-      cb(null);
+      // Do not wipe a valid Firebase multi-device session on transient API errors
+      console.warn(
+        '[Auth] Failed to refresh JWT session; keeping Firebase session active.',
+        err
+      );
+      if (existingSessionUser && existingSessionUser.uid === fbUser.uid) {
+        cb(existingSessionUser);
+      } else {
+        cb(null);
+      }
     }
   });
 }
@@ -948,6 +986,8 @@ export async function listExamTests(
   useDemoMode: boolean
 ): Promise<ExamTest[]> {
   if (!useDemoMode && isFirebaseConfigured && db) {
+    const authed = await waitForFirebaseAuthReady();
+    if (!authed) return [];
     const indexedQuery =
       user.role === 'teacher'
         ? query(
@@ -1075,6 +1115,8 @@ export async function listSubmissionsForStudent(
   useDemoMode: boolean
 ): Promise<Submission[]> {
   if (!useDemoMode && isFirebaseConfigured && db) {
+    const authed = await waitForFirebaseAuthReady();
+    if (!authed) return [];
     const indexedQuery = query(
       collection(db, 'submissions'),
       where('studentId', '==', studentId),
@@ -1133,74 +1175,81 @@ export function subscribeStudentRealtime(params: {
   } = params;
 
   if (!useDemoMode && isFirebaseConfigured && db) {
-    const testsQuery = query(
-      collection(db, 'tests'),
-      where('published', '==', true),
-      limit(50)
-    );
-    const subsQuery = query(
-      collection(db, 'submissions'),
-      where('studentId', '==', user.uid),
-      limit(50)
-    );
-    const notifsQuery = query(
-      collection(db, 'notifications'),
-      where('recipientUid', '==', user.uid),
-      limit(30)
-    );
+    let active = true;
+    let unsubTests: () => void = () => {};
+    let unsubSubs: () => void = () => {};
+    let unsubNotifs: () => void = () => {};
 
-    const unsubTests = onSnapshot(
-      testsQuery,
-      (snap) => {
-        const items = snap.docs
-          .map((d) => d.data() as ExamTest)
-          .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
-        onTests(items);
-      },
-      (err) => {
-        onError?.(
-          formatRealtimeFirestoreError(err, OperationType.LIST, 'tests')
-        );
-      }
-    );
+    void waitForFirebaseAuthReady().then((authed) => {
+      if (!active || !authed || !db) return;
 
-    const unsubSubs = onSnapshot(
-      subsQuery,
-      (snap) => {
-        const items = snap.docs
-          .map((d) => d.data() as Submission)
-          .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
-        onSubmissions(items);
-      },
-      (err) => {
-        onError?.(
-          formatRealtimeFirestoreError(err, OperationType.LIST, 'submissions')
-        );
-      }
-    );
+      const testsQuery = query(
+        collection(db, 'tests'),
+        where('published', '==', true),
+        limit(50)
+      );
+      const subsQuery = query(
+        collection(db, 'submissions'),
+        where('studentId', '==', user.uid),
+        limit(50)
+      );
+      const notifsQuery = query(
+        collection(db, 'notifications'),
+        where('recipientUid', '==', user.uid),
+        limit(30)
+      );
 
-    const unsubNotifs = onSnapshot(
-      notifsQuery,
-      (snap) => {
-        const items = snap.docs
-          .map((d) => d.data() as AppNotification)
-          .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
-        onNotifications(items);
-      },
-      (err) => {
-        if (!isPermissionDeniedError(err)) {
+      unsubTests = onSnapshot(
+        testsQuery,
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as ExamTest)
+            .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
+          onTests(items);
+        },
+        (err) => {
           onError?.(
-            formatRealtimeFirestoreError(
-              err,
-              OperationType.LIST,
-              'notifications'
-            )
+            formatRealtimeFirestoreError(err, OperationType.LIST, 'tests')
           );
         }
-      }
-    );
+      );
+
+      unsubSubs = onSnapshot(
+        subsQuery,
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as Submission)
+            .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
+          onSubmissions(items);
+        },
+        (err) => {
+          onError?.(
+            formatRealtimeFirestoreError(err, OperationType.LIST, 'submissions')
+          );
+        }
+      );
+
+      unsubNotifs = onSnapshot(
+        notifsQuery,
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as AppNotification)
+            .sort((a, b) => compareDescTimestamp(a.createdAt, b.createdAt));
+          onNotifications(items);
+        },
+        (err) => {
+          if (!isPermissionDeniedError(err)) {
+            console.warn(
+              '[Firestore] Realtime notifications paused:',
+              err instanceof Error ? err.message : err
+            );
+          }
+        }
+      );
+    });
 
     return () => {
+      active = false;
       unsubTests();
       unsubSubs();
       unsubNotifs();
@@ -1617,76 +1666,109 @@ export async function listNotifications(
   useDemoMode: boolean
 ): Promise<AppNotification[]> {
   const isAdmin = isAdminUser(user);
+  const byId = new Map<string, AppNotification>();
+  let anyFirestoreSucceeded = false;
 
   if (!useDemoMode && isFirebaseConfigured && db) {
-    if (isAdmin) {
-      const indexedQuery = query(
+    const authed = await waitForFirebaseAuthReady();
+    if (authed) {
+      const uidIndexed = query(
         collection(db, 'notifications'),
-        where('recipientEmail', '==', 'admin'),
+        where('recipientUid', '==', user.uid),
         orderBy('createdAt', 'desc'),
-        limit(50)
+        limit(30)
       );
-      const fallbackQuery = query(
+      const uidFallback = query(
         collection(db, 'notifications'),
-        where('recipientEmail', '==', 'admin'),
-        limit(50)
+        where('recipientUid', '==', user.uid),
+        limit(30)
       );
-      const firestoreNotifs = await runIndexedQueryWithFallback<AppNotification>(
-        indexedQuery,
-        fallbackQuery,
-        (a, b) => compareDescTimestamp(a.createdAt, b.createdAt),
-        'notifications',
-        true
-      );
-      if (firestoreNotifs !== null) {
-        return firestoreNotifs;
+
+      const tasks: Promise<AppNotification[] | null>[] = [
+        runIndexedQueryWithFallback<AppNotification>(
+          uidIndexed,
+          uidFallback,
+          (a, b) => compareDescTimestamp(a.createdAt, b.createdAt),
+          'notifications',
+          true
+        ).catch((err) => {
+          console.warn(
+            '[Firestore] Personal notifications fetch failed:',
+            err instanceof Error ? err.message : err
+          );
+          return null;
+        }),
+      ];
+
+      if (isAdmin) {
+        const adminIndexed = query(
+          collection(db, 'notifications'),
+          where('recipientEmail', '==', 'admin'),
+          orderBy('createdAt', 'desc'),
+          limit(50)
+        );
+        const adminFallback = query(
+          collection(db, 'notifications'),
+          where('recipientEmail', '==', 'admin'),
+          limit(50)
+        );
+        tasks.push(
+          runIndexedQueryWithFallback<AppNotification>(
+            adminIndexed,
+            adminFallback,
+            (a, b) => compareDescTimestamp(a.createdAt, b.createdAt),
+            'notifications',
+            true
+          ).catch((err) => {
+            console.warn(
+              '[Firestore] Admin notifications fetch failed:',
+              err instanceof Error ? err.message : err
+            );
+            return null;
+          })
+        );
       }
-    } else {
-      const indexedQuery = query(
-        collection(db, 'notifications'),
-        where('recipientUid', '==', user.uid),
-        orderBy('createdAt', 'desc'),
-        limit(30)
-      );
-      const fallbackQuery = query(
-        collection(db, 'notifications'),
-        where('recipientUid', '==', user.uid),
-        limit(30)
-      );
-      const firestoreNotifs = await runIndexedQueryWithFallback<AppNotification>(
-        indexedQuery,
-        fallbackQuery,
-        (a, b) => compareDescTimestamp(a.createdAt, b.createdAt),
-        'notifications',
-        true
-      );
-      if (firestoreNotifs !== null) {
-        return firestoreNotifs;
+
+      const settled = await Promise.all(tasks);
+      for (const batch of settled) {
+        if (batch !== null) {
+          anyFirestoreSucceeded = true;
+          for (const n of batch) byId.set(n.id, n);
+        }
+      }
+      if (anyFirestoreSucceeded && settled.every((b) => b !== null)) {
+        return Array.from(byId.values()).sort((a, b) =>
+          compareDescTimestamp(a.createdAt, b.createdAt)
+        );
       }
     }
   }
 
   let serverNotifs: AppNotification[] = [];
-  try {
-    const resp = await apiFetch('/api/notifications', { method: 'GET' });
-    if (resp.ok) {
-      const data = (await resp.json()) as {
-        notifications?: AppNotification[];
-      };
-      serverNotifs = data.notifications || [];
+  if (useDemoMode || getSessionToken()) {
+    try {
+      const resp = await apiFetch('/api/notifications', { method: 'GET' });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          notifications?: AppNotification[];
+        };
+        serverNotifs = data.notifications || [];
+      }
+    } catch {
+      // Fallback to local cache/demo list
     }
-  } catch {
-    // Fallback to local demo list
   }
 
-  const localNotifs = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, []);
-  const byId = new Map<string, AppNotification>();
-  for (const n of localNotifs) {
-    const match = isAdmin
-      ? n.recipientEmail.toLowerCase() === 'admin'
-      : n.recipientUid === user.uid ||
-        n.recipientEmail.toLowerCase() === user.email.toLowerCase();
-    if (match) byId.set(n.id, n);
+  if (useDemoMode || !anyFirestoreSucceeded) {
+    const localNotifs = readJson<AppNotification[]>(LS_NOTIFICATIONS_KEY, []);
+    for (const n of localNotifs) {
+      const match = isAdmin
+        ? n.recipientEmail.toLowerCase() === 'admin' ||
+          n.recipientUid === user.uid
+        : n.recipientUid === user.uid ||
+          n.recipientEmail.toLowerCase() === user.email.toLowerCase();
+      if (match) byId.set(n.id, n);
+    }
   }
   for (const n of serverNotifs) {
     byId.set(n.id, n);
@@ -1755,18 +1837,10 @@ export function subscribeTeacherRealtime(params: {
   const isAdmin = isAdminUser(user);
 
   if (!useDemoMode && isFirebaseConfigured && db) {
-    const uidNotifsQuery = query(
-      collection(db, 'notifications'),
-      where('recipientUid', '==', user.uid),
-      limit(30)
-    );
-    const adminNotifsQuery = isAdmin
-      ? query(
-          collection(db, 'notifications'),
-          where('recipientEmail', '==', 'admin'),
-          limit(50)
-        )
-      : null;
+    let active = true;
+    let unsubUidNotifs: () => void = () => {};
+    let unsubAdminNotifs: () => void = () => {};
+    let unsubSubs: () => void = () => {};
 
     let uidNotifs: AppNotification[] = [];
     let adminNotifs: AppNotification[] = [];
@@ -1782,27 +1856,69 @@ export function subscribeTeacherRealtime(params: {
       );
     };
 
-    const unsubUidNotifs = onSnapshot(
-      uidNotifsQuery,
-      (snap) => {
-        uidNotifs = snap.docs.map((d) => d.data() as AppNotification);
-        emitMergedNotifs();
-      },
-      (err) => {
-        if (!isPermissionDeniedError(err)) {
-          onError?.(
-            formatRealtimeFirestoreError(err, OperationType.LIST, 'notifications')
-          );
-        }
-      }
-    );
+    void waitForFirebaseAuthReady().then((authed) => {
+      if (!active || !authed || !db) return;
 
-    const unsubAdminNotifs = adminNotifsQuery
-      ? onSnapshot(
-          adminNotifsQuery,
+      const uidNotifsQuery = query(
+        collection(db, 'notifications'),
+        where('recipientUid', '==', user.uid),
+        limit(30)
+      );
+      const adminNotifsQuery = isAdmin
+        ? query(
+            collection(db, 'notifications'),
+            where('recipientEmail', '==', 'admin'),
+            limit(50)
+          )
+        : null;
+
+      unsubUidNotifs = onSnapshot(
+        uidNotifsQuery,
+        (snap) => {
+          uidNotifs = snap.docs.map((d) => d.data() as AppNotification);
+          emitMergedNotifs();
+        },
+        (err) => {
+          if (!isPermissionDeniedError(err)) {
+            console.warn(
+              '[Firestore] Realtime notifications paused:',
+              err instanceof Error ? err.message : err
+            );
+          }
+        }
+      );
+
+      unsubAdminNotifs = adminNotifsQuery
+        ? onSnapshot(
+            adminNotifsQuery,
+            (snap) => {
+              adminNotifs = snap.docs.map((d) => d.data() as AppNotification);
+              emitMergedNotifs();
+            },
+            (err) => {
+              if (!isPermissionDeniedError(err)) {
+                console.warn(
+                  '[Firestore] Realtime admin notifications paused:',
+                  err instanceof Error ? err.message : err
+                );
+              }
+            }
+          )
+        : () => {};
+
+      if (selectedTestId && onSubmissionsForTest) {
+        const subsQuery = query(
+          collection(db, 'submissions'),
+          where('testId', '==', selectedTestId),
+          limit(100)
+        );
+        unsubSubs = onSnapshot(
+          subsQuery,
           (snap) => {
-            adminNotifs = snap.docs.map((d) => d.data() as AppNotification);
-            emitMergedNotifs();
+            const items = snap.docs
+              .map((d) => d.data() as Submission)
+              .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
+            onSubmissionsForTest(items);
           },
           (err) => {
             if (!isPermissionDeniedError(err)) {
@@ -1810,44 +1926,17 @@ export function subscribeTeacherRealtime(params: {
                 formatRealtimeFirestoreError(
                   err,
                   OperationType.LIST,
-                  'notifications'
+                  'submissions'
                 )
               );
             }
           }
-        )
-      : () => {};
-
-    let unsubSubs: () => void = () => {};
-    if (selectedTestId && onSubmissionsForTest) {
-      const subsQuery = query(
-        collection(db, 'submissions'),
-        where('testId', '==', selectedTestId),
-        limit(100)
-      );
-      unsubSubs = onSnapshot(
-        subsQuery,
-        (snap) => {
-          const items = snap.docs
-            .map((d) => d.data() as Submission)
-            .sort((a, b) => compareDescTimestamp(a.submittedAt, b.submittedAt));
-          onSubmissionsForTest(items);
-        },
-        (err) => {
-          if (!isPermissionDeniedError(err)) {
-            onError?.(
-              formatRealtimeFirestoreError(
-                err,
-                OperationType.LIST,
-                'submissions'
-              )
-            );
-          }
-        }
-      );
-    }
+        );
+      }
+    });
 
     return () => {
+      active = false;
       unsubUidNotifs();
       unsubAdminNotifs();
       unsubSubs();

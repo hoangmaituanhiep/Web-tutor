@@ -29,7 +29,7 @@ const JWT_COOKIE_NAME = 'web_tutor_jwt';
 const CSRF_COOKIE_NAME = 'web_tutor_csrf';
 const CSRF_HEADER_NAME = 'x-csrf-token';
 const JWT_TTL_SECONDS = 60 * 60; // 1 hour
-const AUTH_RATE_LIMIT_MAX = 5;
+const AUTH_RATE_LIMIT_MAX = 30;
 const AUTH_RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
 const MAX_REVOKED_JTIS = 10_000;
 
@@ -391,6 +391,11 @@ function ensureCsrfCookie(req: Request, res: Response): string {
 function setJwtCookie(req: Request, res: Response, token: string): void {
   const encoded = encodeURIComponent(token);
   const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+  // Clear any legacy Path=/api duplicate cookie so browsers send a single token
+  appendSetCookie(
+    res,
+    `${JWT_COOKIE_NAME}=; Path=/api; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax${secureFlag}`
+  );
   appendSetCookie(
     res,
     `${JWT_COOKIE_NAME}=${encoded}; Path=/; Max-Age=${JWT_TTL_SECONDS}; HttpOnly; SameSite=Lax${secureFlag}`
@@ -400,6 +405,10 @@ function setJwtCookie(req: Request, res: Response, token: string): void {
 
 function clearAuthCookies(req: Request, res: Response): void {
   const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+  appendSetCookie(
+    res,
+    `${JWT_COOKIE_NAME}=; Path=/api; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax${secureFlag}`
+  );
   appendSetCookie(
     res,
     `${JWT_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax${secureFlag}`
@@ -418,14 +427,22 @@ function getExpectedRequestHost(req: Request): string {
   return (req.headers.host || '').trim().toLowerCase();
 }
 
+function normalizeHostPort(host: string): string {
+  return host
+    .trim()
+    .toLowerCase()
+    .replace(/:443$/, '')
+    .replace(/:80$/, '');
+}
+
 function verifyMutationCsrf(req: Request): { ok: boolean; reason?: string } {
-  const expectedHost = getExpectedRequestHost(req);
+  const expectedHost = normalizeHostPort(getExpectedRequestHost(req));
 
   // 1. Validate Sec-Fetch-Site when sent by browser
   const secFetchSite = req.headers['sec-fetch-site'];
   if (typeof secFetchSite === 'string' && secFetchSite.trim()) {
     const normalized = secFetchSite.trim().toLowerCase();
-    if (normalized !== 'same-origin') {
+    if (normalized !== 'same-origin' && normalized !== 'none') {
       return { ok: false, reason: `invalid_sec_fetch_site:${normalized}` };
     }
   }
@@ -445,7 +462,7 @@ function verifyMutationCsrf(req: Request): { ok: boolean; reason?: string } {
   }
 
   try {
-    const parsedHost = new URL(sourceUrl).host.toLowerCase();
+    const parsedHost = normalizeHostPort(new URL(sourceUrl).host);
     if (parsedHost !== expectedHost) {
       return { ok: false, reason: `origin_mismatch:${parsedHost}` };
     }
